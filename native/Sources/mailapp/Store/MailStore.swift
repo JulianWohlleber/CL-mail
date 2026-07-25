@@ -147,21 +147,53 @@ final class MailStore {
         }
     }
 
-    /// Insert a thread + its messages + its FTS row. Used by seeding and (later) sync.
+    /// Insert-or-update a thread + its messages + its FTS row (keyed on thread id).
+    /// Used by seeding and by the sync engine. Idempotent: re-syncing the same UID
+    /// replaces in place rather than duplicating.
     private func insertThread(_ db: Database, _ t: MailThread, folderId: String, order: Int) throws {
         try ThreadRecord(id: t.id, folderId: folderId, senderName: t.senderName,
                       subject: t.subject, snippet: t.snippet, date: t.date,
                       unread: t.unread, replied: t.replied, starred: t.starred,
                       hasAttachment: t.hasAttachment, messageCount: t.messageCount,
-                      sortOrder: order).insert(db)
+                      sortOrder: order).save(db)   // insert or update on primary key
+        try db.execute(sql: "DELETE FROM message WHERE threadId = ?", arguments: [t.id])
         for (j, m) in t.messages.enumerated() {
             try MessageRecord(id: m.id, threadId: t.id, fromName: m.fromName,
                            fromEmail: m.fromEmail, toField: m.to, date: m.date,
                            body: m.body, sortOrder: j).insert(db)
         }
+        try db.execute(sql: "DELETE FROM thread_fts WHERE threadId = ?", arguments: [t.id])
         let text = ([t.subject, t.senderName, t.snippet] + t.messages.map(\.body)).joined(separator: " ")
         try db.execute(sql: "INSERT INTO thread_fts (threadId, text) VALUES (?, ?)",
                        arguments: [t.id, text])
+    }
+
+    // MARK: Sync writes
+
+    /// The folder id backing a role (e.g. .archive → "archive"), if it exists.
+    func folderId(for role: FolderRole) throws -> String? {
+        try dbQueue.read { db in
+            try FolderRecord.filter(Column("role") == role.rawValue).fetchOne(db)?.id
+        }
+    }
+
+    /// Upsert a batch of synced threads into a folder in one transaction.
+    func upsert(threads: [MailThread], folderId: String) throws {
+        try dbQueue.write { db in
+            let base = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM thread WHERE folderId = ?",
+                                        arguments: [folderId]) ?? 0
+            for (i, t) in threads.enumerated() {
+                try insertThread(db, t, folderId: folderId, order: base + i)
+            }
+        }
+    }
+
+    /// Ensure an account row exists (used when the user adds a real account).
+    func upsertAccount(_ account: Account) throws {
+        try dbQueue.write { db in
+            let n = try AccountRecord.fetchCount(db)
+            try AccountRecord(id: account.id, email: account.email, sortOrder: n).save(db)
+        }
     }
 
     // MARK: Reads

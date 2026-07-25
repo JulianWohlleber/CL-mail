@@ -16,6 +16,12 @@ struct MailApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1240, height: 840)
+        .commands {
+            CommandMenu("Mailbox") {
+                Button("Sync (Demo)") { model.syncDemo() }
+                    .keyboardShortcut("s", modifiers: [.command, .shift])
+            }
+        }
     }
 }
 

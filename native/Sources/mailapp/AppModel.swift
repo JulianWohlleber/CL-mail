@@ -142,6 +142,37 @@ final class AppModel: ObservableObject {
         }
     }
 
+    // MARK: Sync
+
+    @Published var syncing = false
+
+    /// Runs a full sync through the given transport, then refreshes the UI.
+    /// The real IMAP transport + account config replace MockTransport in the
+    /// "Add account" flow; this demo proves the transport → store → UI pipeline.
+    func runSync(transport: MailTransport, config: MailServerConfig, password: String) {
+        guard !syncing else { return }
+        syncing = true
+        let account = accounts.first ?? Account(id: "acc-1", email: config.email)
+        let store = self.store
+        Task { @MainActor in
+            do {
+                let n = try await SyncService(store: store, transport: transport)
+                    .sync(account: account, config: config, password: password)
+                reload()
+                showToast(Toast(text: "Synced \(n) message\(n == 1 ? "" : "s")", undoLabel: nil))
+            } catch {
+                showToast(Toast(text: "Sync failed", undoLabel: nil))
+            }
+            syncing = false
+        }
+    }
+
+    func syncDemo() {
+        let cfg = MailServerConfig(email: accounts.first?.email ?? "demo@local",
+                                   imapHost: "mock", smtpHost: "mock")
+        runSync(transport: MockTransport(), config: cfg, password: "demo")
+    }
+
     // MARK: Compose (stubs surfaced via toast until Step 3)
 
     func compose()      { showToast(Toast(text: "Compose — new message", undoLabel: nil)) }

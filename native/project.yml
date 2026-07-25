@@ -53,6 +53,9 @@ targets:
       - path: Sources/mailapp/Store/MailStore.swift
       - path: Sources/mailapp/Models.swift
       - path: Sources/mailapp/MockData.swift
+      - path: Sources/mailapp/Sync/MailTransport.swift
+      - path: Sources/mailapp/Sync/MockTransport.swift
+      - path: Sources/mailapp/Sync/SyncService.swift
     dependencies:
       - package: GRDB
         product: GRDB
