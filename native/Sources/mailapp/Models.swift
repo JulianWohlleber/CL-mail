@@ -1,39 +1,39 @@
 import Foundation
 
-// Plain value models for the scaffold. In the full build these are backed by
-// GRDB (SQLite + FTS5) and populated by the IMAP sync engine (MailCore2).
+// UI-facing value models. Backed by GRDB rows in the store (see Store/MailStore.swift)
+// and mapped to/from these. IDs are stable strings so selection survives reloads.
 
 struct Account: Identifiable, Hashable {
-    let id = UUID()
-    let email: String
+    var id: String
+    var email: String
 }
 
-enum FolderRole: Hashable {
+enum FolderRole: String, Codable, Hashable {
     case inbox, sent, drafts, archive, spam, trash, starred, custom
 }
 
 struct MailFolder: Identifiable, Hashable {
-    let id = UUID()
-    let role: FolderRole
-    let name: String
+    var id: String
+    var role: FolderRole
+    var name: String
     var unread: Int = 0
 }
 
 struct Message: Identifiable, Hashable {
-    let id = UUID()
-    let fromName: String
-    let fromEmail: String
-    let to: String
-    let date: String
-    let body: String
+    var id: String
+    var fromName: String
+    var fromEmail: String
+    var to: String
+    var date: String
+    var body: String
 }
 
 struct MailThread: Identifiable, Hashable {
-    let id = UUID()
-    let senderName: String
-    let subject: String
-    let snippet: String
-    let date: String
+    var id: String
+    var senderName: String
+    var subject: String
+    var snippet: String
+    var date: String
     var unread: Bool = false
     var replied: Bool = false
     var starred: Bool = false

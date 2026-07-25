@@ -1,122 +1,137 @@
 import SwiftUI
 import AppKit
 
-// App state + the keyboard-driven actions. Mirrors the Electron "superhuman"
-// keymap (the only preset live at runtime) and its focus rules.
+// App state + the keyboard-driven actions, backed by the GRDB store.
+// Mirrors the Electron "superhuman" keymap (the only preset live at runtime)
+// and its focus rules.
 @MainActor
 final class AppModel: ObservableObject {
-    // Data
-    @Published var accounts = MockData.accounts
-    @Published var folders = MockData.folders
-    @Published var inbox: [MailThread] = MockData.threads
-    @Published var archived: [MailThread] = []
-    @Published var trashed: [MailThread] = []
+    let store: MailStore
+
+    // Data (current view)
+    @Published var accounts: [Account] = []
+    @Published var folders: [MailFolder] = []
+    @Published var threads: [MailThread] = []
+    @Published var inboxUnreadCount = 0
 
     // Selection / focus
     @Published var selectedFolderRole: FolderRole = .inbox
-    @Published var selectedThreadID: MailThread.ID?
+    @Published var selectedThreadID: String?
 
     // Search
-    @Published var searchText = ""
+    @Published var searchText = "" { didSet { if oldValue != searchText { reload() } } }
     @Published var searchFocused = false
-    @Published var focusSearchToken = 0     // bump → view focuses the field
-    @Published var blurSearchToken = 0      // bump → view blurs the field
+    @Published var focusSearchToken = 0
+    @Published var blurSearchToken = 0
 
     // Ephemeral UI
     @Published var toast: Toast?
     @Published var shortcutsHelpOpen = false
 
-    // g-sequence state
     private var pendingGUntil: Date?
 
     struct Toast: Equatable { let text: String; let undoLabel: String? }
 
+    init() {
+        let s: MailStore
+        if let disk = try? MailStore.makeDefault() {
+            s = disk
+        } else {
+            s = try! MailStore.inMemory()
+        }
+        store = s
+        try? store.seedIfEmpty(accounts: MockData.accounts,
+                               folders: MockData.folders,
+                               threads: MockData.threads)
+        accounts = (try? store.accounts()) ?? []
+        folders = (try? store.folders()) ?? []
+        reload()
+        selectedThreadID = threads.first?.id
+    }
+
+    // MARK: Loading
+
+    func reload() {
+        threads = (try? store.threads(role: selectedFolderRole, search: searchText)) ?? []
+        inboxUnreadCount = (try? store.unreadCount(role: .inbox)) ?? 0
+    }
+
     // MARK: Derived
 
-    var visibleThreads: [MailThread] {
-        let base: [MailThread]
-        switch selectedFolderRole {
-        case .inbox:   base = inbox
-        case .archive: base = archived
-        case .trash:   base = trashed
-        case .starred: base = inbox.filter { $0.starred }
-        default:       base = []
-        }
-        guard !searchText.isEmpty else { return base }
-        let q = searchText.lowercased()
-        return base.filter {
-            $0.senderName.lowercased().contains(q) ||
-            $0.subject.lowercased().contains(q) ||
-            $0.snippet.lowercased().contains(q)
-        }
-    }
+    var visibleThreads: [MailThread] { threads }
 
     var selectedThread: MailThread? {
         guard let id = selectedThreadID else { return nil }
-        return (inbox + archived + trashed).first { $0.id == id }
+        return threads.first { $0.id == id }
     }
 
-    var inboxUnread: Int { inbox.filter { $0.unread }.count }
+    var inboxUnread: Int { inboxUnreadCount }
 
     func unreadCount(for folder: MailFolder) -> Int {
-        switch folder.role {
-        case .inbox: return inboxUnread
-        default:     return folder.unread
-        }
+        folder.role == .inbox ? inboxUnreadCount : folder.unread
     }
 
     // MARK: Navigation
 
     func selectFolder(_ role: FolderRole) {
         selectedFolderRole = role
-        selectedThreadID = visibleThreads.first?.id
+        reload()
+        selectedThreadID = threads.first?.id
     }
 
-    func select(_ id: MailThread.ID?) {
+    func select(_ id: String?) {
         selectedThreadID = id
-        if let id, let idx = inbox.firstIndex(where: { $0.id == id }) {
-            inbox[idx].unread = false   // selecting auto-marks read (mail.store.ts)
+        if let id, let t = threads.first(where: { $0.id == id }), t.unread {
+            try? store.setUnread(id, false)   // selecting auto-marks read (mail.store.ts)
+            reload()
+            selectedThreadID = id
         }
     }
 
     private func moveCursor(_ delta: Int) {
-        let list = visibleThreads
-        guard !list.isEmpty else { return }
-        guard let id = selectedThreadID, let i = list.firstIndex(where: { $0.id == id }) else {
-            select(list.first?.id); return
+        guard !threads.isEmpty else { return }
+        guard let id = selectedThreadID, let i = threads.firstIndex(where: { $0.id == id }) else {
+            select(threads.first?.id); return
         }
-        let ni = max(0, min(list.count - 1, i + delta))
-        select(list[ni].id)
+        select(threads[max(0, min(threads.count - 1, i + delta))].id)
     }
 
     // MARK: Thread actions
 
     func toggleStar() {
-        guard let id = selectedThreadID, let i = inbox.firstIndex(where: { $0.id == id }) else { return }
-        inbox[i].starred.toggle()
+        guard let id = selectedThreadID, let t = threads.first(where: { $0.id == id }) else { return }
+        try? store.setStarred(id, !t.starred)
+        reloadKeepingSelection()
     }
 
     func toggleRead() {
-        guard let id = selectedThreadID, let i = inbox.firstIndex(where: { $0.id == id }) else { return }
-        inbox[i].unread.toggle()
+        guard let id = selectedThreadID, let t = threads.first(where: { $0.id == id }) else { return }
+        try? store.setUnread(id, !t.unread)
+        reloadKeepingSelection()
     }
 
     func markRead() {
-        guard let id = selectedThreadID, let i = inbox.firstIndex(where: { $0.id == id }) else { return }
-        inbox[i].unread = false
+        guard let id = selectedThreadID else { return }
+        try? store.setUnread(id, false)
+        reloadKeepingSelection()
     }
 
-    func archiveSelected() { move(to: &archived, verb: "Archived") }
-    func trashSelected()   { move(to: &trashed, verb: "Trashed") }
+    func archiveSelected() { moveOut(to: .archive, verb: "Archived") }
+    func trashSelected()   { moveOut(to: .trash, verb: "Trashed") }
 
-    private func move(to dest: inout [MailThread], verb: String) {
-        guard let id = selectedThreadID, let i = inbox.firstIndex(where: { $0.id == id }) else { return }
-        let removed = inbox.remove(at: i)
-        dest.insert(removed, at: 0)
-        // advance cursor to the next thread in the (now shorter) inbox
-        let list = visibleThreads
-        selectedThreadID = list.indices.contains(i) ? list[i].id : list.last?.id
-        showToast(Toast(text: "\(verb) \u{201C}\(removed.subject)\u{201D}", undoLabel: "Undo"))
+    private func moveOut(to role: FolderRole, verb: String) {
+        guard let id = selectedThreadID, let idx = threads.firstIndex(where: { $0.id == id }) else { return }
+        let subject = threads[idx].subject
+        try? store.move(id, toRole: role)
+        reload()
+        selectedThreadID = threads.indices.contains(idx) ? threads[idx].id : threads.last?.id
+        showToast(Toast(text: "\(verb) \u{201C}\(subject)\u{201D}", undoLabel: "Undo"))
+    }
+
+    private func reloadKeepingSelection() {
+        let id = selectedThreadID
+        reload()
+        selectedThreadID = threads.contains(where: { $0.id == id }) ? id : threads.first?.id
     }
 
     private func showToast(_ t: Toast) {
@@ -127,12 +142,12 @@ final class AppModel: ObservableObject {
         }
     }
 
-    // MARK: Compose (stubs surfaced via toast for the scaffold)
+    // MARK: Compose (stubs surfaced via toast until Step 3)
 
-    func compose()   { showToast(Toast(text: "Compose — new message", undoLabel: nil)) }
-    func reply()     { if selectedThread != nil { showToast(Toast(text: "Reply", undoLabel: nil)) } }
-    func replyAll()  { if selectedThread != nil { showToast(Toast(text: "Reply all", undoLabel: nil)) } }
-    func forward()   { if selectedThread != nil { showToast(Toast(text: "Forward", undoLabel: nil)) } }
+    func compose()      { showToast(Toast(text: "Compose — new message", undoLabel: nil)) }
+    func reply()        { if selectedThread != nil { showToast(Toast(text: "Reply", undoLabel: nil)) } }
+    func replyAll()     { if selectedThread != nil { showToast(Toast(text: "Reply all", undoLabel: nil)) } }
+    func forward()      { if selectedThread != nil { showToast(Toast(text: "Forward", undoLabel: nil)) } }
     func moveToFolder() { if selectedThread != nil { showToast(Toast(text: "Move to folder…", undoLabel: nil)) } }
 
     // MARK: Escape chain (App.tsx ui.escape)
@@ -152,31 +167,26 @@ final class AppModel: ObservableObject {
         let cmd = flags.contains(.command)
         let code = e.keyCode
 
-        // While typing in the search field, only Escape leaves; everything else types.
         if searchFocused {
             if code == 53 { escape(); return true }
             return false
         }
-
-        // Cmd-combos that belong to the menu / system fall through to the OS.
         if cmd { return false }
 
-        // g-sequence completion (500 ms window).
         if let until = pendingGUntil {
             pendingGUntil = nil
             if Date() < until, let role = gRole(key) { selectFolder(role); return true }
         }
 
         switch code {
-        case 125: moveCursor(1); return true         // ↓
-        case 126: moveCursor(-1); return true        // ↑
-        case 36:  return true                         // Enter — open (no-op: already open)
-        case 53:  escape(); return true               // Esc
-        case 51:  trashSelected(); return true        // Delete/Backspace
+        case 125: moveCursor(1); return true
+        case 126: moveCursor(-1); return true
+        case 36:  return true
+        case 53:  escape(); return true
+        case 51:  trashSelected(); return true
         default: break
         }
 
-        // Shifted intent (superhuman keymap declares Shift+I / Shift+R).
         if key == "I" { markRead(); return true }
         if key == "R" { replyAll(); return true }
 
