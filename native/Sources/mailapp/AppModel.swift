@@ -173,6 +173,40 @@ final class AppModel: ObservableObject {
         runSync(transport: MockTransport(), config: cfg, password: "demo")
     }
 
+    // MARK: Accounts
+
+    @Published var showAddAccount = false
+
+    /// Persist a real account (server config in the DB, password in the Keychain —
+    /// the user typed it into the sheet) and kick off a live sync.
+    func addAccount(email: String, imapHost: String, imapPort: Int,
+                    smtpHost: String, smtpPort: Int, password: String) {
+        let id = "acc-" + UUID().uuidString.prefix(8).lowercased()
+        let account = Account(id: id, email: email)
+        let cfg = MailServerConfig(email: email, imapHost: imapHost, imapPort: imapPort,
+                                   smtpHost: smtpHost, smtpPort: smtpPort)
+        do {
+            try Keychain.setPassword(password, account: email)
+            try store.upsertAccount(account, config: cfg)
+        } catch {
+            showToast(Toast(text: "Couldn't save account", undoLabel: nil)); return
+        }
+        accounts = (try? store.accounts()) ?? []
+        showAddAccount = false
+        syncReal(account: account)
+    }
+
+    /// Sync a real account over IMAP using its stored config + Keychain password.
+    func syncReal(account: Account) {
+        guard let cfg = try? store.config(for: account.id) else {
+            showToast(Toast(text: "No server settings for \(account.email)", undoLabel: nil)); return
+        }
+        guard let password = Keychain.password(account: account.email) else {
+            showToast(Toast(text: "No saved password for \(account.email)", undoLabel: nil)); return
+        }
+        runSync(transport: IMAPTransport(), config: cfg, password: password)
+    }
+
     // MARK: Compose (stubs surfaced via toast until Step 3)
 
     func compose()      { showToast(Toast(text: "Compose — new message", undoLabel: nil)) }

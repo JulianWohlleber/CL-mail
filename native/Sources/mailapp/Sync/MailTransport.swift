@@ -42,8 +42,9 @@ enum MailTransportError: Error, Equatable {
     case unsupported(String)
 }
 
-/// What any mail backend must provide. Async throughout.
-protocol MailTransport: AnyObject {
+/// What any mail backend must provide. Async throughout. (No AnyObject so the
+/// real transport can be an actor.)
+protocol MailTransport {
     func connect(_ config: MailServerConfig, password: String) async throws
     func listFolders() async throws -> [RemoteFolder]
     func fetchEnvelopes(mailbox: String, limit: Int) async throws -> [RemoteEnvelope]

@@ -18,6 +18,13 @@ packages:
   GRDB:
     url: https://github.com/groue/GRDB.swift
     from: "6.0.0"
+  # Pinned by revision (not version): SwiftMail is a stable 1.x package that
+  # depends on swift-nio-imap 0.x ("unstable"), which SwiftPM refuses to resolve
+  # via a version range. A revision pin bypasses that rule and stays reproducible.
+  # Revision = SwiftMail 1.8.0 / main @ 2026-07-25.
+  SwiftMail:
+    url: https://github.com/Cocoanetics/SwiftMail
+    revision: 7ba22114bf681acc105fe728d0130c79a6a51cf0
 targets:
   mail_:
     type: application
@@ -29,6 +36,8 @@ targets:
     dependencies:
       - package: GRDB
         product: GRDB
+      - package: SwiftMail
+        product: SwiftMail
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mail.app
@@ -56,6 +65,7 @@ targets:
       - path: Sources/mailapp/Sync/MailTransport.swift
       - path: Sources/mailapp/Sync/MockTransport.swift
       - path: Sources/mailapp/Sync/SyncService.swift
+      - path: Sources/mailapp/Sync/IMAPMapping.swift
     dependencies:
       - package: GRDB
         product: GRDB

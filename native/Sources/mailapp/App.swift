@@ -18,6 +18,9 @@ struct MailApp: App {
         .defaultSize(width: 1240, height: 840)
         .commands {
             CommandMenu("Mailbox") {
+                Button("Add Account…") { model.showAddAccount = true }
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
+                Divider()
                 Button("Sync (Demo)") { model.syncDemo() }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
             }
@@ -51,6 +54,9 @@ struct RootView: View {
             if model.shortcutsHelpOpen {
                 ShortcutsHelpOverlay { model.shortcutsHelpOpen = false }
             }
+        }
+        .sheet(isPresented: $model.showAddAccount) {
+            AddAccountView().environmentObject(model)
         }
         .animation(.easeOut(duration: 0.18), value: model.toast)
     }

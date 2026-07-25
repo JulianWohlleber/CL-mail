@@ -8,6 +8,11 @@ struct AccountRecord: Codable, FetchableRecord, PersistableRecord {
     var id: String
     var email: String
     var sortOrder: Int
+    // Server settings for real accounts (nil for the seeded demo account).
+    var imapHost: String? = nil
+    var imapPort: Int? = nil
+    var smtpHost: String? = nil
+    var smtpPort: Int? = nil
 }
 
 struct FolderRecord: Codable, FetchableRecord, PersistableRecord {
@@ -123,6 +128,14 @@ final class MailStore {
                 t.column("text")
             }
         }
+        m.registerMigration("v2-account-server-config") { db in
+            try db.alter(table: "account") { t in
+                t.add(column: "imapHost", .text)
+                t.add(column: "imapPort", .integer)
+                t.add(column: "smtpHost", .text)
+                t.add(column: "smtpPort", .integer)
+            }
+        }
         return m
     }
 
@@ -188,11 +201,26 @@ final class MailStore {
         }
     }
 
-    /// Ensure an account row exists (used when the user adds a real account).
-    func upsertAccount(_ account: Account) throws {
+    /// Ensure an account row exists (used when the user adds a real account),
+    /// optionally with its IMAP/SMTP server settings.
+    func upsertAccount(_ account: Account, config: MailServerConfig? = nil) throws {
         try dbQueue.write { db in
-            let n = try AccountRecord.fetchCount(db)
-            try AccountRecord(id: account.id, email: account.email, sortOrder: n).save(db)
+            let existing = try AccountRecord.fetchOne(db, key: account.id)
+            let order = try existing?.sortOrder ?? AccountRecord.fetchCount(db)
+            try AccountRecord(id: account.id, email: account.email, sortOrder: order,
+                              imapHost: config?.imapHost, imapPort: config?.imapPort,
+                              smtpHost: config?.smtpHost, smtpPort: config?.smtpPort).save(db)
+        }
+    }
+
+    /// The stored server config for an account (nil for accounts without one).
+    func config(for accountId: String) throws -> MailServerConfig? {
+        try dbQueue.read { db in
+            guard let a = try AccountRecord.fetchOne(db, key: accountId),
+                  let imapHost = a.imapHost, let smtpHost = a.smtpHost else { return nil }
+            return MailServerConfig(email: a.email, imapHost: imapHost,
+                                    imapPort: a.imapPort ?? 993,
+                                    smtpHost: smtpHost, smtpPort: a.smtpPort ?? 465)
         }
     }
 
