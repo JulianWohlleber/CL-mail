@@ -38,12 +38,12 @@ struct ReadingPaneView: View {
                     .foregroundStyle(Palette.ink)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 8) {
-                    ActionButton(symbol: "archivebox") { model.archiveSelected() }
-                    ActionButton(symbol: "trash") { model.trashSelected() }
-                    ActionButton(symbol: "folder") { model.moveToFolder() }
-                    ActionButton(symbol: thread.unread ? "envelope.open" : "envelope.badge") { model.toggleRead() }
-                    ActionButton(symbol: thread.starred ? "star.fill" : "star", active: thread.starred) { model.toggleStar() }
-                    ActionButton(symbol: "clock") { }
+                    ActionButton(icon: "CarbonArchive") { model.archiveSelected() }
+                    ActionButton(icon: "CarbonTrash") { model.trashSelected() }
+                    ActionButton(icon: "CarbonFolder") { model.moveToFolder() }
+                    ActionButton(icon: thread.unread ? "CarbonEmail" : "CarbonEmailNew") { model.toggleRead() }
+                    ActionButton(icon: thread.starred ? "CarbonStarFilled" : "CarbonStar", active: thread.starred) { model.toggleStar() }
+                    ActionButton(icon: "CarbonAlarm") { }
                 }
             }
             Text("\(thread.messageCount) message\(thread.messageCount == 1 ? "" : "s")")

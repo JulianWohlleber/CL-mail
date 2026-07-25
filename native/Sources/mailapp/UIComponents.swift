@@ -24,19 +24,32 @@ struct Kbd: View {
     }
 }
 
-// Reading-pane toolbar button — 30×30, radius 6, SF Symbol at ~15pt, hover raise.
-// (The Electron toolbar hand-inlines Feather strokes; SF Symbols are the native
-//  equivalent and keep the whole toolbar one coherent set — see NATIVE README.)
+// Carbon (IBM) icon rendered as a tintable template image from Assets.xcassets.
+// Carbon icons are Apache-2.0 (see Resources/LICENSE-carbon-icons-Apache-2.0.txt);
+// they give the app one coherent, geometric icon set.
+struct CarbonIcon: View {
+    let name: String
+    var size: CGFloat = 16
+    init(_ name: String, size: CGFloat = 16) { self.name = name; self.size = size }
+    var body: some View {
+        Image(name)
+            .renderingMode(.template)
+            .resizable()
+            .scaledToFit()
+            .frame(width: size, height: size)
+    }
+}
+
+// Reading-pane toolbar button — 30×30, radius 6, Carbon icon at 16pt, hover raise.
 struct ActionButton: View {
-    let symbol: String
+    let icon: String
     var active: Bool = false
     let action: () -> Void
     @State private var hover = false
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 15, weight: .regular))
+            CarbonIcon(icon, size: 16)
                 .foregroundStyle(active ? Palette.star : Palette.inkTertiary)
                 .frame(width: 30, height: 30)
                 .background(hover ? Palette.paperRaised : .clear)

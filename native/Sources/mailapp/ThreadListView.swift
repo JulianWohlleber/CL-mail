@@ -99,10 +99,10 @@ struct ThreadRow: View {
             // Right indicator column
             VStack(spacing: 4) {
                 if thread.starred {
-                    Text("★").font(.system(size: 14)).foregroundStyle(Palette.star)
+                    CarbonIcon("CarbonStarFilled", size: 13).foregroundStyle(Palette.star)
                 }
                 if thread.hasAttachment {
-                    Text("📎").font(.system(size: 13))
+                    CarbonIcon("CarbonAttachment", size: 13).foregroundStyle(Palette.inkTertiary)
                 }
                 if thread.unread {
                     Circle().fill(Palette.accent).frame(width: 7, height: 7)

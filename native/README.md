@@ -37,6 +37,12 @@ San Francisco when they are absent; bundling makes the native app render identic
 on any Mac and satisfies App Store distribution. Credit: iA Writer / Information
 Architects, based on IBM Plex.
 
+The **IBM Carbon icons** are **Apache License 2.0**
+([`carbon-design-system/carbon`](https://github.com/carbon-design-system/carbon));
+the license text ships in `Resources/LICENSE-carbon-icons-Apache-2.0.txt`. Apache 2.0
+permits commercial use and sale; we use the generic UI glyphs (no IBM brand/logo
+marks) and don't imply IBM endorsement.
+
 ## Icon language
 
 The Electron app is itself a mix of four icon systems (Unicode glyphs + hand-inlined
@@ -45,14 +51,13 @@ coherent set:
 
 - **Sidebar / folders** — the exact typographic Unicode marks from the Electron
   `FOLDER_ICONS` (`↓ ↑ ✎ ▣ ⚠ ✕ ★ ∀ ▸`), rendered in iA Writer Duo. These *are* the
-  app's iA-Writer character, so they're kept verbatim.
-- **Reading-pane action toolbar** — **SF Symbols** (`archivebox`, `trash`, `folder`,
-  `envelope`, `star`, `clock`) instead of Electron's hand-drawn Feather strokes. This
-  is the native-correct, monochrome-coherent choice; it removes the "mash" without
-  losing the semantics.
-- **Thread indicators** — `↩` replied + `REPLIED` chip, `★` star, unread accent dot,
-  and `📎` for attachments (kept faithful to Electron; the one remaining colored
-  glyph — easy to swap for a monochrome mark on request).
+  app's iA-Writer character, so they're kept verbatim. Reply-bar arrows
+  (`↩ ↩↩ →`) and the search mark (`⌕`) are likewise typographic.
+- **Actions & indicators** — **IBM Carbon icons** (Apache-2.0), bundled as template
+  SVGs in `Resources/Assets.xcassets` and tinted at runtime. Reading-pane toolbar:
+  `archive`, `trash-can`, `folder`, `email`/`email--new`, `star`/`star--filled`,
+  `alarm`. Thread list: `attachment` (replacing the emoji 📎) and `star--filled`.
+  One coherent, geometric set — this is what removes the "mash."
 
 ## Build
 
