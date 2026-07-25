@@ -207,13 +207,58 @@ final class AppModel: ObservableObject {
         runSync(transport: IMAPTransport(), config: cfg, password: password)
     }
 
-    // MARK: Compose (stubs surfaced via toast until Step 3)
+    // MARK: Compose + send
 
-    func compose()      { showToast(Toast(text: "Compose — new message", undoLabel: nil)) }
-    func reply()        { if selectedThread != nil { showToast(Toast(text: "Reply", undoLabel: nil)) } }
-    func replyAll()     { if selectedThread != nil { showToast(Toast(text: "Reply all", undoLabel: nil)) } }
-    func forward()      { if selectedThread != nil { showToast(Toast(text: "Forward", undoLabel: nil)) } }
+    @Published var compose: ComposeDraft?
+
+    struct ComposeDraft: Identifiable {
+        let id = UUID()
+        var to: String
+        var subject: String
+        var body: String
+    }
+
+    private var primaryFrom: String { accounts.first?.email ?? "" }
+
+    func openCompose() {
+        compose = ComposeDraft(to: "", subject: "", body: "")
+    }
+    func reply()    { openReply(all: false) }
+    func replyAll() { openReply(all: true) }
+    private func openReply(all: Bool) {
+        guard let thread = selectedThread else { return }
+        let msg = Composer.reply(to: thread, from: primaryFrom, all: all)
+        compose = ComposeDraft(to: msg.to.joined(separator: ", "), subject: msg.subject, body: msg.body)
+    }
+    func forward() {
+        guard let thread = selectedThread else { return }
+        let msg = Composer.forward(thread, from: primaryFrom)
+        compose = ComposeDraft(to: "", subject: msg.subject, body: msg.body)
+    }
     func moveToFolder() { if selectedThread != nil { showToast(Toast(text: "Move to folder…", undoLabel: nil)) } }
+
+    /// Build an OutgoingMessage from the edited draft and send it via SMTP, using
+    /// the first account's stored config + Keychain password.
+    func sendCompose(to: String, subject: String, body: String) {
+        let recipients = to.split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        compose = nil
+        guard let account = accounts.first, let cfg = try? store.config(for: account.id) else {
+            showToast(Toast(text: "Add a real account to send", undoLabel: nil)); return
+        }
+        guard let password = Keychain.password(account: account.email) else {
+            showToast(Toast(text: "No saved password", undoLabel: nil)); return
+        }
+        let msg = OutgoingMessage(from: account.email, to: recipients, subject: subject, body: body)
+        Task { @MainActor in
+            do {
+                try await SMTPSender().send(msg, config: cfg, password: password)
+                showToast(Toast(text: "Sent", undoLabel: nil))
+            } catch {
+                showToast(Toast(text: "Send failed", undoLabel: nil))
+            }
+        }
+    }
 
     // MARK: Escape chain (App.tsx ui.escape)
 
@@ -263,7 +308,7 @@ final class AppModel: ObservableObject {
         case "s": toggleStar(); return true
         case "u": toggleRead(); return true
         case "m": moveToFolder(); return true
-        case "c": compose(); return true
+        case "c": openCompose(); return true
         case "r": reply(); return true
         case "f": forward(); return true
         case "/": focusSearchToken += 1; return true

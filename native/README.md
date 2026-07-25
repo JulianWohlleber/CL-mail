@@ -20,10 +20,18 @@ Electron app before the mail engine is wired in.
 | Thread list (search, REPLIED chip, accent bar, indicators) | ✅ |
 | Reading pane (action toolbar, white email island, reply bar) | ✅ |
 | **Keyboard shortcuts** (superhuman keymap) | ✅ j/k · e · #/⌫ · s · u · m · c · r · ⇧R · f · / · g-seq · ⇧I · ? |
-| Mail engine (IMAP/SMTP) | ⬜ planned — MailCore2 |
-| Local store + search | ⬜ planned — GRDB.swift (SQLite + FTS5) |
+| Local store + search | ✅ GRDB.swift (SQLite + FTS5), seeded from mock, persistent |
+| IMAP sync | ✅ SwiftMail (wraps swift-nio-imap); MailTransport protocol + MockTransport |
+| Add account (Keychain) | ✅ user-entered credentials → Keychain; live sync via IMAPTransport |
+| SMTP send (reply/forward/compose) | ✅ SwiftMail SMTPServer; Composer + ComposeView |
 | Calendar | ⬜ planned — EventKit |
 | Contacts autocomplete | ⬜ planned — CNContactStore |
+
+The mail engine is layered behind a library-independent `MailTransport` / `MailSender`
+protocol so it's fully unit-testable offline (31 tests). Live IMAP/SMTP against a
+real mailbox is exercised by adding an account (⌘⇧N) — credentials go straight to
+the Keychain. **Sandbox note:** a Mac App Store build needs
+`com.apple.security.network.client` for outgoing IMAP/SMTP.
 
 ## Fonts & licensing
 

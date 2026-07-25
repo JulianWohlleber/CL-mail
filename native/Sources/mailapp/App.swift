@@ -18,6 +18,8 @@ struct MailApp: App {
         .defaultSize(width: 1240, height: 840)
         .commands {
             CommandMenu("Mailbox") {
+                Button("New Message") { model.openCompose() }
+                    .keyboardShortcut("n", modifiers: [.command])
                 Button("Add Account…") { model.showAddAccount = true }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
                 Divider()
@@ -57,6 +59,9 @@ struct RootView: View {
         }
         .sheet(isPresented: $model.showAddAccount) {
             AddAccountView().environmentObject(model)
+        }
+        .sheet(item: $model.compose) { draft in
+            ComposeView(draft: draft).environmentObject(model)
         }
         .animation(.easeOut(duration: 0.18), value: model.toast)
     }
