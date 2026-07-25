@@ -2,48 +2,69 @@ import SwiftUI
 
 @main
 struct MailApp: App {
+    @StateObject private var model = AppModel()
+
+    init() { Fonts.registerBundled() }
+
     var body: some Scene {
         WindowGroup {
-            ContentView()
-                .frame(minWidth: 900, minHeight: 560)
+            RootView()
+                .environmentObject(model)
+                .frame(minWidth: 900, minHeight: 600)
+                .background(WindowConfigurator())
+                .background(KeyMonitorView(model: model))
         }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1240, height: 840)
     }
 }
 
-struct ContentView: View {
-    @State private var selectedFolder: MailFolder.ID?
-    @State private var selectedThread: MailThread.ID?
-    private let threads = MockData.threads
+struct RootView: View {
+    @EnvironmentObject var model: AppModel
 
     var body: some View {
-        NavigationSplitView {
-            SidebarView(selectedFolder: $selectedFolder)
-                .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 300)
-        } content: {
-            ThreadListView(threads: threads, selection: $selectedThread)
-                .navigationSplitViewColumnWidth(min: 340, ideal: 420, max: 640)
-        } detail: {
-            if let id = selectedThread, let t = threads.first(where: { $0.id == id }) {
-                ReadingPaneView(thread: t)
-            } else {
-                EmptyReadingState()
+        VStack(spacing: 0) {
+            TitleStrip()
+            HDivider()
+            HStack(spacing: 0) {
+                SidebarView().frame(width: 220)
+                VDivider()
+                ThreadListView().frame(width: 380)
+                VDivider()
+                ReadingPaneView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .navigationSplitViewStyle(.balanced)
+        .background(Palette.paper)
+        .overlay(alignment: .bottom) {
+            if let toast = model.toast {
+                ToastView(toast: toast)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .overlay {
+            if model.shortcutsHelpOpen {
+                ShortcutsHelpOverlay { model.shortcutsHelpOpen = false }
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: model.toast)
     }
 }
 
-struct EmptyReadingState: View {
+// The frameless 52px drag strip. Left inset (80) clears the traffic lights;
+// content is bottom-aligned, with a hairline underneath.
+struct TitleStrip: View {
     var body: some View {
-        VStack(spacing: 8) {
-            Text("Select a conversation to read")
-                .font(Typo.duo(15))
-                .foregroundStyle(Palette.inkTertiary)
-            Text("j/k or arrows to navigate · Enter to open · c to compose")
-                .font(Typo.mono(12))
-                .foregroundStyle(Palette.inkFaint)
+        HStack {
+            Text("mail_")
+                .font(Typo.duo(14, .bold))
+                .foregroundStyle(Palette.ink)
+            Spacer()
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.leading, 80)
+        .padding(.trailing, 16)
+        .padding(.bottom, 8)
+        .frame(height: 52, alignment: .bottom)
+        .frame(maxWidth: .infinity)
         .background(Palette.paper)
     }
 }

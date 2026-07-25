@@ -12,13 +12,13 @@ enum MockData {
     ]
 
     static let folders: [MailFolder] = [
-        MailFolder(name: "Inbox", symbol: "↓"),
-        MailFolder(name: "Sent", symbol: "↑"),
-        MailFolder(name: "Drafts", symbol: "✎"),
-        MailFolder(name: "Archive", symbol: "▣", unread: 2),
-        MailFolder(name: "Spam", symbol: "⚠"),
-        MailFolder(name: "Trash", symbol: "✕"),
-        MailFolder(name: "Documents", symbol: "▸")
+        MailFolder(role: .inbox,   name: "Inbox"),
+        MailFolder(role: .sent,    name: "Sent"),
+        MailFolder(role: .drafts,  name: "Drafts"),
+        MailFolder(role: .archive, name: "Archive", unread: 2),
+        MailFolder(role: .spam,    name: "Spam"),
+        MailFolder(role: .trash,   name: "Trash"),
+        MailFolder(role: .custom,  name: "Documents")
     ]
 
     static let threads: [MailThread] = [
@@ -27,6 +27,7 @@ enum MockData {
             subject: "Re: Q3 review",
             snippet: "Morning — are you around this week to…",
             date: "6 Jul",
+            unread: true,
             hasAttachment: true,
             messages: [
                 Message(
@@ -64,6 +65,7 @@ enum MockData {
             subject: "Fwd: partner intro",
             snippet: "Could you take a quick look at this when…",
             date: "26 Jun",
+            starred: true,
             messages: [
                 Message(fromName: "Sofia Lindqvist", fromEmail: "sofia@example.com",
                         to: "lucas@design-space.studio", date: "26 Jun 2026",
@@ -75,6 +77,7 @@ enum MockData {
             subject: "We're updating our Privacy Policy",
             snippet: "We're writing to let you know about…",
             date: "24 Jun",
+            unread: true,
             messages: [
                 Message(fromName: "Product Team", fromEmail: "team@example.com",
                         to: "lucas@design-space.studio", date: "24 Jun 2026",

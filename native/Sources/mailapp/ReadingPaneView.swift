@@ -1,97 +1,123 @@
 import SwiftUI
 
 struct ReadingPaneView: View {
-    let thread: MailThread
+    @EnvironmentObject var model: AppModel
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider()
-            ScrollView {
-                VStack(spacing: 14) {
-                    ForEach(thread.messages) { m in
-                        MessageCard(message: m)
-                    }
-                }
-                .padding(16)
+        Group {
+            if let thread = model.selectedThread {
+                content(thread)
+            } else {
+                EmptyReadingState()
             }
-            Divider()
-            replyBar
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Palette.paper)
     }
 
-    private var header: some View {
+    private func content(_ thread: MailThread) -> some View {
+        VStack(spacing: 0) {
+            header(thread)
+            HDivider()
+            ScrollView {
+                VStack(spacing: 16) {
+                    ForEach(thread.messages) { m in MessageView(message: m) }
+                }
+                .padding(.horizontal, 48).padding(.vertical, 40)
+            }
+            HDivider()
+            replyBar
+        }
+    }
+
+    private func header(_ thread: MailThread) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .top, spacing: 24) {
                 Text(thread.subject)
                     .font(Typo.duo(20, .bold))
                     .foregroundStyle(Palette.ink)
-                Spacer()
-                HStack(spacing: 14) {
-                    ForEach(["▣", "✕", "▸", "◔", "☆", "◷"], id: \.self) { sym in
-                        Text(sym).font(Typo.mono(14)).foregroundStyle(Palette.inkTertiary)
-                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 8) {
+                    ActionButton(symbol: "archivebox") { model.archiveSelected() }
+                    ActionButton(symbol: "trash") { model.trashSelected() }
+                    ActionButton(symbol: "folder") { model.moveToFolder() }
+                    ActionButton(symbol: thread.unread ? "envelope.open" : "envelope.badge") { model.toggleRead() }
+                    ActionButton(symbol: thread.starred ? "star.fill" : "star", active: thread.starred) { model.toggleStar() }
+                    ActionButton(symbol: "clock") { }
                 }
             }
             Text("\(thread.messageCount) message\(thread.messageCount == 1 ? "" : "s")")
-                .font(Typo.mono(11))
-                .foregroundStyle(Palette.inkTertiary)
+                .font(Typo.mono(12)).foregroundStyle(Palette.inkTertiary)
         }
-        .padding(.horizontal, 16).padding(.vertical, 14)
+        .padding(.horizontal, 48).padding(.vertical, 32)
     }
 
     private var replyBar: some View {
-        HStack(spacing: 8) {
-            replyButton("↩", "Reply")
-            replyButton("↩↩", "Reply All")
-            replyButton("→", "Forward")
+        HStack(spacing: 16) {
+            replyButton("↩", "Reply") { model.reply() }
+            replyButton("↩↩", "Reply All") { model.replyAll() }
+            replyButton("→", "Forward") { model.forward() }
             Spacer()
         }
-        .padding(.horizontal, 16).padding(.vertical, 12)
-        .background(Palette.paperRaised)
+        .padding(.horizontal, 48).padding(.vertical, 24)
     }
 
-    private func replyButton(_ symbol: String, _ label: String) -> some View {
-        HStack(spacing: 6) {
-            Text(symbol).font(Typo.mono(12))
-            Text(label).font(Typo.duo(13))
+    private func replyButton(_ symbol: String, _ label: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Text(symbol).font(Typo.mono(13))
+                Text(label).font(Typo.duo(14))
+            }
+            .foregroundStyle(Palette.inkSecondary)
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .background(Palette.paperRaised)
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Palette.border))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
         }
-        .foregroundStyle(Palette.inkSecondary)
-        .padding(.horizontal, 12).padding(.vertical, 6)
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Palette.border))
+        .buttonStyle(.plain)
     }
 }
 
-struct MessageCard: View {
+struct MessageView: View {
     let message: Message
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(message.fromName).font(Typo.duo(14, .bold)).foregroundStyle(Palette.ink)
-                    Text(message.fromEmail).font(Typo.mono(11)).foregroundStyle(Palette.inkTertiary)
+        VStack(alignment: .leading, spacing: 0) {
+            // Header sits on the paper, above the white card.
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(message.fromName).font(Typo.duo(15, .bold)).foregroundStyle(Palette.ink)
+                    Text("<\(message.fromEmail)>").font(Typo.duo(13)).foregroundStyle(Palette.inkTertiary)
+                    Spacer(minLength: 8)
+                    Text(message.date).font(Typo.mono(12)).foregroundStyle(Palette.inkTertiary)
                 }
-                Spacer()
-                Text(message.date).font(Typo.mono(11)).foregroundStyle(Palette.inkTertiary)
+                Text("to \(message.to)").font(Typo.duo(13)).foregroundStyle(Palette.inkTertiary)
             }
-            HStack(spacing: 6) {
-                Text("to").font(Typo.mono(10)).foregroundStyle(Palette.inkFaint)
-                Text(message.to).font(Typo.mono(11)).foregroundStyle(Palette.inkTertiary)
-            }
-            Divider()
+            .padding(.bottom, 12)
+
+            // The rendered-email "light island": white in both themes, dark ink.
             Text(message.body)
-                .font(Typo.duo(14))
-                .foregroundStyle(Palette.ink)
-                .lineSpacing(4)
+                .font(Typo.duo(15))
+                .foregroundStyle(Palette.onEmailInk)
+                .lineSpacing(6)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
+                .padding(.horizontal, 24).padding(.vertical, 20)
+                .background(Palette.emailCanvas)
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Palette.border))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Palette.paperOverlay)
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Palette.border))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+struct EmptyReadingState: View {
+    var body: some View {
+        VStack(spacing: 8) {
+            Text("Select a conversation to read")
+                .font(Typo.duo(15)).foregroundStyle(Palette.inkTertiary)
+            Text("j / k or arrows to navigate · Enter to open · c to compose")
+                .font(Typo.mono(12)).foregroundStyle(Palette.inkFaint)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

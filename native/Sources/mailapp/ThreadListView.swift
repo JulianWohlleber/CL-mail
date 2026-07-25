@@ -1,77 +1,137 @@
 import SwiftUI
 
 struct ThreadListView: View {
-    let threads: [MailThread]
-    @Binding var selection: MailThread.ID?
+    @EnvironmentObject var model: AppModel
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
-            // Search bar
-            HStack(spacing: 6) {
-                Text("⌕").foregroundStyle(Palette.inkTertiary.opacity(0.6))
-                Text("Search mail…").font(Typo.duo(13)).foregroundStyle(Palette.inkTertiary)
-                Spacer()
-                Text("/")
-                    .font(Typo.mono(11)).foregroundStyle(Palette.inkTertiary)
-                    .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(Palette.paperRaised)
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
-            }
-            .padding(.horizontal, 8).padding(.vertical, 6)
-            .background(Palette.paperRaised)
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Palette.border))
-            .padding(8)
-
+            searchBar
+            HDivider()
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(threads) { t in
-                        ThreadRow(thread: t, selected: selection == t.id)
+                    ForEach(model.visibleThreads) { t in
+                        ThreadRow(thread: t, selected: model.selectedThreadID == t.id)
                             .contentShape(Rectangle())
-                            .onTapGesture { selection = t.id }
-                        Divider()
+                            .onTapGesture { model.select(t.id) }
+                        HDivider()
                     }
+                    if model.visibleThreads.isEmpty { emptyState }
                 }
             }
         }
         .background(Palette.paper)
+        // Focus plumbing: mirror the field's focus into the model, and let the
+        // model request focus ("/") or blur (Esc) via bumped tokens.
+        .onChange(of: searchFocused) { _, v in model.searchFocused = v }
+        .onChange(of: model.focusSearchToken) { _, _ in searchFocused = true }
+        .onChange(of: model.blurSearchToken) { _, _ in searchFocused = false; model.searchText = "" }
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 12) {
+            Text("⌕").font(Typo.duo(12)).foregroundStyle(Palette.inkTertiary).opacity(0.6)
+            TextField("Search mail…", text: $model.searchText)
+                .textFieldStyle(.plain)
+                .font(Typo.duo(13))
+                .foregroundStyle(Palette.ink)
+                .focused($searchFocused)
+            if !model.searchText.isEmpty {
+                Button { model.searchText = "" } label: {
+                    Text("✕").font(Typo.duo(12)).foregroundStyle(Palette.inkTertiary)
+                }.buttonStyle(.plain)
+            } else {
+                Kbd("/")
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 8)
+        .background(Palette.paperRaised)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(searchFocused ? Palette.accent : Palette.border)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .padding(.horizontal, 24).padding(.vertical, 16)
+    }
+
+    private var emptyState: some View {
+        Text("No messages")
+            .font(Typo.duo(13)).foregroundStyle(Palette.inkTertiary)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 48)
     }
 }
 
 struct ThreadRow: View {
     let thread: MailThread
     let selected: Bool
+    @State private var hover = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                if thread.replied {
-                    Text("↩").font(Typo.mono(11, .bold)).foregroundStyle(Palette.accent)
+        HStack(alignment: .top, spacing: 0) {
+            VStack(alignment: .leading, spacing: 3) {
+                // Row 1 — sender · replied · date
+                HStack(spacing: 12) {
+                    if thread.replied {
+                        Text("↩").font(Typo.mono(11, .bold)).foregroundStyle(Palette.accent)
+                    }
+                    Text(thread.senderName)
+                        .font(Typo.duo(15, thread.unread ? .bold : .regular))
+                        .foregroundStyle(thread.unread ? Palette.ink : Palette.inkSecondary)
+                        .lineLimit(1)
+                    if thread.replied { repliedChip }
+                    Spacer(minLength: 8)
+                    Text(thread.date)
+                        .font(Typo.mono(12)).foregroundStyle(Palette.inkTertiary)
                 }
-                Text(thread.senderName)
-                    .font(Typo.duo(15, thread.unread ? .bold : .regular))
-                    .foregroundStyle(Palette.ink)
-                if thread.replied {
-                    Text("REPLIED")
-                        .font(Typo.mono(9)).foregroundStyle(Palette.accent)
-                        .padding(.horizontal, 4).padding(.vertical, 1)
-                        .overlay(RoundedRectangle(cornerRadius: 3).stroke(Palette.accent))
-                }
-                Spacer()
-                if thread.hasAttachment {
-                    Text("􀉁").font(.system(size: 11)).foregroundStyle(Palette.inkTertiary)
-                }
-                Text(thread.date).font(Typo.mono(11)).foregroundStyle(Palette.inkTertiary)
+                // Row 2 — subject
+                Text(thread.subject)
+                    .font(Typo.duo(14))
+                    .foregroundStyle(thread.unread ? Palette.ink : Palette.inkSecondary)
+                    .lineLimit(1)
+                // Row 3 — snippet
+                Text(thread.snippet)
+                    .font(Typo.duo(13))
+                    .foregroundStyle(Palette.inkTertiary)
+                    .lineLimit(1)
             }
-            Text(thread.subject).font(Typo.duo(14)).foregroundStyle(Palette.inkSecondary).lineLimit(1)
-            Text(thread.snippet).font(Typo.duo(13)).foregroundStyle(Palette.inkTertiary).lineLimit(1)
+
+            // Right indicator column
+            VStack(spacing: 4) {
+                if thread.starred {
+                    Text("★").font(.system(size: 14)).foregroundStyle(Palette.star)
+                }
+                if thread.hasAttachment {
+                    Text("📎").font(.system(size: 13))
+                }
+                if thread.unread {
+                    Circle().fill(Palette.accent).frame(width: 7, height: 7)
+                }
+                if thread.messageCount > 1 {
+                    Text("\(thread.messageCount)")
+                        .font(Typo.mono(12)).foregroundStyle(Palette.inkTertiary)
+                }
+            }
+            .padding(.leading, 16)
+            .frame(minWidth: 16)
         }
-        .padding(.horizontal, 12).padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(selected ? Palette.accentSubtle : Color.clear)
+        .padding(.horizontal, 32).padding(.vertical, 24)
+        .background(selected ? Palette.accentSubtle : (hover ? Palette.paperRaised : .clear))
         .overlay(alignment: .leading) {
-            if thread.replied || selected {
+            if thread.replied {
                 Rectangle().fill(Palette.accent).frame(width: 3)
             }
         }
+        .onHover { hover = $0 }
+    }
+
+    private var repliedChip: some View {
+        Text("REPLIED")
+            .font(Typo.mono(10))
+            .tracking(0.5)
+            .foregroundStyle(Palette.accent)
+            .padding(.horizontal, 6).padding(.vertical, 1)
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Palette.accent).opacity(0.85))
+            .fixedSize()
     }
 }

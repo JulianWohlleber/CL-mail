@@ -1,26 +1,58 @@
 # mail_ — native (SwiftUI)
 
 The native macOS rebuild of **mail_**, on the `mac-app-store` branch. It reproduces
-the Electron app's exact look — warm-paper / dark theme, iA Writer type, the
+the Electron app's exact look — warm-paper light/dark theme, iA Writer type, the
 three-pane keyboard-first layout — as a pure SwiftUI app that can ship through the
 Mac App Store without the Electron sandbox workarounds.
 
-Right now this is the **visual shell**: the full UI, driven by mock data, so the
-look can be verified 1:1 against the Electron app before the mail engine is wired in.
+Right now this is the **visual + interaction shell**: the full UI and the keyboard
+layer, driven by mock data, so the look and feel can be verified 1:1 against the
+Electron app before the mail engine is wired in.
 
 ## Status
 
 | Layer | State |
 |-------|-------|
-| Design system (colors, type, tokens) | ✅ ported 1:1 from `src/renderer/src/styles/tokens/*` |
-| Three-pane layout (sidebar · list · reading) | ✅ SwiftUI `NavigationSplitView` |
-| Sidebar (unified inbox, accounts, folders) | ✅ |
-| Thread list (search bar, REPLIED chip, accent bar) | ✅ |
-| Reading pane (header actions, message cards, reply bar) | ✅ |
+| Design tokens (colors, type) | ✅ ported 1:1 from `src/renderer/src/styles/tokens/*` |
+| **iA Writer fonts** | ✅ **bundled** (OFL 1.1) + registered at launch — no system install needed |
+| Three-pane layout (custom, fixed 220 · 380 · flex) | ✅ pixel-matched to the Electron px spec |
+| Sidebar (unified inbox, accounts, folders) | ✅ typographic Unicode glyphs, exact spacing |
+| Thread list (search, REPLIED chip, accent bar, indicators) | ✅ |
+| Reading pane (action toolbar, white email island, reply bar) | ✅ |
+| **Keyboard shortcuts** (superhuman keymap) | ✅ j/k · e · #/⌫ · s · u · m · c · r · ⇧R · f · / · g-seq · ⇧I · ? |
 | Mail engine (IMAP/SMTP) | ⬜ planned — MailCore2 |
 | Local store + search | ⬜ planned — GRDB.swift (SQLite + FTS5) |
 | Calendar | ⬜ planned — EventKit |
 | Contacts autocomplete | ⬜ planned — CNContactStore |
+
+## Fonts & licensing
+
+The iA Writer **Duo** (UI/prose) and **Mono** (metadata/dates/counts) fonts are
+bundled under the **SIL Open Font License 1.1** — the license files ship alongside
+them in `Resources/Fonts/` and are copied into the app bundle. They are the
+canonical static faces from [`iaolo/iA-Fonts`](https://github.com/iaolo/iA-Fonts),
+used unmodified (so the reserved name "iA Writer" is retained per the OFL). The
+Electron app relies on a *system install* of these fonts and silently falls back to
+San Francisco when they are absent; bundling makes the native app render identically
+on any Mac and satisfies App Store distribution. Credit: iA Writer / Information
+Architects, based on IBM Plex.
+
+## Icon language
+
+The Electron app is itself a mix of four icon systems (Unicode glyphs + hand-inlined
+Feather SVGs + one Carbon file + emoji). The native rebuild consolidates to a
+coherent set:
+
+- **Sidebar / folders** — the exact typographic Unicode marks from the Electron
+  `FOLDER_ICONS` (`↓ ↑ ✎ ▣ ⚠ ✕ ★ ∀ ▸`), rendered in iA Writer Duo. These *are* the
+  app's iA-Writer character, so they're kept verbatim.
+- **Reading-pane action toolbar** — **SF Symbols** (`archivebox`, `trash`, `folder`,
+  `envelope`, `star`, `clock`) instead of Electron's hand-drawn Feather strokes. This
+  is the native-correct, monochrome-coherent choice; it removes the "mash" without
+  losing the semantics.
+- **Thread indicators** — `↩` replied + `REPLIED` chip, `★` star, unread accent dot,
+  and `📎` for attachments (kept faithful to Electron; the one remaining colored
+  glyph — easy to swap for a monochrome mark on request).
 
 ## Build
 
@@ -35,27 +67,55 @@ xcodebuild -project mail_.xcodeproj -scheme mail_ -configuration Debug build
 ```
 
 `mail_.xcodeproj` is generated and git-ignored — regenerate it from `project.yml`,
-which is the source of truth for build settings.
+the source of truth for build settings.
+
+## Keyboard shortcuts (superhuman keymap)
+
+Matches the only preset live at runtime in the Electron app, including its focus
+rules (shortcuts suppress while typing in the search field; `Esc` runs the escape
+chain; `g` opens a 500 ms folder-jump window).
+
+| Keys | Action |
+|------|--------|
+| `j` `k` · `↓` `↑` | Move between threads (auto-opens + marks read) |
+| `Enter` | Open (no-op — selection already opens it) |
+| `e` | Archive (moves thread, advances cursor, undo toast) |
+| `#` · `⌫` | Trash |
+| `s` / `u` / `⇧I` | Star / toggle read / mark read |
+| `m` | Move to folder |
+| `c` / `r` / `⇧R` / `f` | Compose / Reply / Reply All / Forward |
+| `/` | Focus search |
+| `g` then `i s d a t r` | Go to Inbox/Sent/Drafts/Archive/Trash/Starred |
+| `Esc` | Back / clear selection / exit search |
+| `?` | Shortcuts help |
 
 ## Layout
 
 ```
 native/
-  project.yml                 XcodeGen spec (bundle id, deployment target, Info.plist keys)
+  project.yml                 XcodeGen spec (bundle id, deployment target, Info.plist)
+  Resources/Fonts/            bundled iA Writer Duo + Mono (.ttf) + OFL licenses
   Sources/mailapp/
-    App.swift                 @main + ContentView (NavigationSplitView)
-    Theme.swift               Palette + Typo — the ported design tokens
-    Models.swift              Account / MailFolder / Message / MailThread
+    App.swift                 @main, RootView (custom 3-pane), TitleStrip
+    Theme.swift               Palette + Typo — ported tokens, bundled-font faces
+    Fonts.swift               registers the bundled fonts at launch
+    Models.swift              Account / MailFolder / Message / MailThread + FolderGlyph
     MockData.swift            demo data mirroring the redacted README hero
+    AppModel.swift            app state + keyboard actions (superhuman keymap)
+    KeyMonitor.swift          NSEvent key monitor + window chrome configurator
+    UIComponents.swift        dividers, kbd chip, action button, toast, shortcuts overlay
     SidebarView.swift         unified inbox · accounts · folders
     ThreadListView.swift      search bar + ThreadRow list
-    ReadingPaneView.swift     header actions · MessageCard · reply bar
+    ReadingPaneView.swift     action toolbar · message + white email island · reply bar
 ```
 
 ## Notes
 
-- Uses **iA Writer Duo S / Mono S** if installed (as the Electron app does), else the
-  system font substitutes gracefully.
 - `Palette` colors are dynamic (light/dark) via `NSColor` dynamic providers, so the
-  whole UI tracks the system appearance — matching the Electron token behaviour.
-- Deployment target is macOS 14.0 (SwiftUI `NavigationSplitView` three-column).
+  whole UI tracks the system appearance — matching the Electron `.dark` token toggle.
+- The expanded message renders on a permanent **white "island"** with hard-coded dark
+  ink in both themes — intentional and faithful (`--email-canvas` is `#ffffff` in the
+  Electron dark theme too, because email HTML assumes white).
+- Window is frameless (`hiddenTitleBar`, movable by background) with a 52px wordmark
+  strip, matching the Electron `hiddenInset` chrome.
+- Deployment target is macOS 14.0.
