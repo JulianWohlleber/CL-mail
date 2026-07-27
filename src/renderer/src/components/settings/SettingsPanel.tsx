@@ -777,6 +777,10 @@ function SetPasswordInline({ accountId, onSuccess }: { accountId: string; onSucc
     setBusy(false)
     if (res?.success) {
       setPassword('')
+      // The account was just enabled — start syncing it now, otherwise the
+      // sync-manager (which only picks up enabled accounts at startup) wouldn't
+      // fetch anything until the next app restart. Mirrors AccountSetup.
+      void (window.api as any).triggerSync(accountId)
       onSuccess()
     } else {
       setError(res?.error || 'Failed to set password')
