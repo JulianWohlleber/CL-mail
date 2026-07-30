@@ -111,6 +111,23 @@ export function useKeyboard(
         }
       }
 
+      // FOREGROUND-OVERLAY RULE: a modal / dialog / popover owns the keyboard.
+      // If any overlay is mounted, NEVER fire background shortcuts underneath it —
+      // otherwise typing a shortcut-bound letter into an (empty) overlay field
+      // blurs it and triggers the action in the background. This is the general
+      // guard for every current and future overlay (they all share `.shadow-overlay`,
+      // plus role/aria/data hooks for anything that doesn't).
+      //   • Plain keys → return WITHOUT preventDefault, so typing flows into the
+      //     focused field normally (and non-input focus simply does nothing).
+      //   • Cmd/Ctrl combos still pass through (native edit + Cmd+K toggle etc.).
+      //   • Escape still passes through so the overlay can be closed.
+      const overlayPresent = !!document.querySelector(
+        '.shadow-overlay, [role="dialog"], [aria-modal="true"], [data-overlay]'
+      )
+      if (overlayPresent && e.key !== 'Escape' && !e.metaKey && !e.ctrlKey) {
+        return
+      }
+
       // Don't capture shortcuts when actively typing in inputs, with two
       // exceptions:
       //   • Standard edit shortcuts (Cmd+A/C/V/X/Z/Y) must always reach the input.
