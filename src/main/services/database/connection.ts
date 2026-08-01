@@ -58,7 +58,8 @@ function runMigrations(db: Database.Database): void {
     { name: '009_calendar', sql: MIGRATION_009 },
     { name: '010_cloud_storage', sql: MIGRATION_010 },
     { name: '011_drafts', sql: MIGRATION_011 },
-    { name: '012_usage', sql: MIGRATION_012 }
+    { name: '012_usage', sql: MIGRATION_012 },
+    { name: '013_perf_indexes', sql: MIGRATION_013 }
   ]
 
   for (const migration of migrations) {
@@ -428,4 +429,13 @@ const MIGRATION_012 = `
     count INTEGER NOT NULL DEFAULT 0,
     last_used INTEGER
   );
+`
+
+const MIGRATION_013 = `
+  -- Perf: the thread-list query filters by folder_id and orders by
+  -- last_message_date DESC (mail.ipc MAIL_LIST). A composite index removes the
+  -- filesort on every folder open / post-sync refetch (the query the spinner
+  -- waits on). Also index messages.account_id for the recompute/cleanup scans.
+  CREATE INDEX IF NOT EXISTS idx_threads_folder_date ON threads(folder_id, last_message_date DESC);
+  CREATE INDEX IF NOT EXISTS idx_messages_account ON messages(account_id);
 `

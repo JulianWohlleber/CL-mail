@@ -102,10 +102,16 @@ export class SyncManager {
 
     try {
       await client.connect()
-      await client.syncAllFolders()
+      const touched = await client.syncAllFolders()
       this.emitSyncStatus(accountId, 'synced')
-      // Sync to vault after successful IMAP sync
-      try { this.vaultSync.syncAll() } catch (e) { console.warn('[Vault] Sync error:', (e as Error).message) }
+      // Export only the threads that CHANGED this cycle to the vault — not a full
+      // re-export of every thread (which rewrote thousands of files to disk each
+      // 60s cycle per account and was the biggest main-process staller). State-
+      // change actions already call refreshVault(threadId); the manual VAULT_SYNC
+      // IPC remains the full-reconcile path.
+      for (const threadId of touched) {
+        try { this.vaultSync.syncThread(threadId) } catch (e) { console.warn('[Vault] Sync error:', (e as Error).message) }
+      }
     } catch (err) {
       const msg = (err as Error).message || ''
       console.warn(`[SyncManager] Sync error for ${accountId}: ${msg}`)

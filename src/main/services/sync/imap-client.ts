@@ -175,7 +175,14 @@ export class ImapClient {
     }
   }
 
-  async syncAllFolders(): Promise<void> {
+  /**
+   * Sync every folder. Returns the set of thread ids that actually changed this
+   * cycle (new mail, flag change, or removal) so the caller can export just those
+   * to the vault instead of rewriting every thread to disk each cycle. Thread
+   * aggregates are only recomputed when something changed — a quiet cycle does
+   * almost no synchronous work, keeping the main process responsive.
+   */
+  async syncAllFolders(): Promise<Set<string>> {
     if (!this.client || !this.connected) throw new Error('Not connected')
 
     const mailboxes = await this.client.list()
@@ -187,6 +194,9 @@ export class ImapClient {
       const pb = folderPriority[this.detectRole(b)] || 0
       return pa - pb
     })
+
+    let anyDirty = false
+    const touchedThreads = new Set<string>()
 
     for (const mailbox of sorted) {
       if (!this.connected) break // stop if connection dropped mid-sync
@@ -202,25 +212,31 @@ export class ImapClient {
       `).run(folderId, this.accountId, mailbox.name, role, mailbox.path, mailbox.name, role)
 
       try {
-        await this.syncFolder(folderId, mailbox.path)
+        const res = await this.syncFolder(folderId, mailbox.path)
+        if (res.dirty) anyDirty = true
+        for (const t of res.touched) touchedThreads.add(t)
       } catch (err) {
         const msg = (err as Error).message || ''
         if (msg.includes('EPIPE') || msg.includes('ECONNRESET') || msg.includes('ETIMEDOUT') || msg.includes('closed')) {
           console.warn(`[Sync] Connection lost syncing "${mailbox.path}", stopping cycle`)
           this.connected = false
-          return
+          break
         }
         console.error(`[Sync] Error syncing "${mailbox.path}":`, msg)
       }
     }
 
-    // Every folder is reconciled — rebuild the denormalized thread aggregates
-    // from the messages table so reads/stars/moves/removals reflect in the UI.
-    try {
-      this.recomputeThreads()
-    } catch (err) {
-      console.warn('[Sync] recomputeThreads failed:', (err as Error).message)
+    // Only rebuild the denormalized thread aggregates when something actually
+    // changed — skips the correlated-subquery sweep on the common quiet cycle.
+    if (anyDirty) {
+      try {
+        this.recomputeThreads()
+      } catch (err) {
+        console.warn('[Sync] recomputeThreads failed:', (err as Error).message)
+      }
     }
+
+    return touchedThreads
   }
 
   /**
@@ -259,21 +275,24 @@ export class ImapClient {
       .run(this.accountId)
   }
 
-  private async syncFolder(folderId: string, imapPath: string): Promise<void> {
-    if (!this.client || !this.connected) return
+  private async syncFolder(folderId: string, imapPath: string): Promise<{ dirty: boolean; touched: string[] }> {
+    const empty = { dirty: false, touched: [] as string[] }
+    if (!this.client || !this.connected) return empty
 
     let lock
     try {
       lock = await this.client.getMailboxLock(imapPath)
     } catch (err) {
       console.warn(`[Sync] Could not lock "${imapPath}":`, (err as Error).message)
-      return
+      return empty
     }
 
+    let dirty = false
+    const touched: string[] = []
     try {
       const mailboxStatus = this.client.mailbox
       if (!mailboxStatus?.exists || mailboxStatus.exists === 0) {
-        return
+        return { dirty, touched }
       }
 
       // UIDVALIDITY guard: if the server renumbered UIDs (mailbox recreated),
@@ -294,6 +313,7 @@ export class ImapClient {
         console.warn(`[Sync] UIDVALIDITY changed for "${imapPath}" (${storedUidValidity} → ${serverUidValidity}) — purging local cache and re-pulling`)
         this.db.prepare('DELETE FROM messages WHERE folder_id = ?').run(folderId)
         this.db.prepare('UPDATE folders SET highestmodseq = NULL WHERE id = ?').run(folderId)
+        dirty = true
       }
       if (serverUidValidity && serverUidValidity !== storedUidValidity) {
         this.db.prepare('UPDATE folders SET uidvalidity = ? WHERE id = ?').run(serverUidValidity, folderId)
@@ -356,6 +376,8 @@ export class ImapClient {
             const parsed = await simpleParser(msg.source)
             const msgId = randomUUID()
             const threadId = this.resolveThreadId(parsed.messageId, parsed.inReplyTo as string, parsed.references as string[])
+            touched.push(threadId)
+            dirty = true
 
             const from = parsed.from?.value?.[0]
             const fromAddress = from?.address || ''
@@ -464,8 +486,8 @@ export class ImapClient {
       //       expunged on another device).
       try {
         const localRows = this.db
-          .prepare('SELECT uid, unread, starred FROM messages WHERE folder_id = ?')
-          .all(folderId) as { uid: number; unread: number; starred: number }[]
+          .prepare('SELECT uid, thread_id, unread, starred FROM messages WHERE folder_id = ?')
+          .all(folderId) as { uid: number; thread_id: string; unread: number; starred: number }[]
 
         if (localRows.length > 0) {
           const localByUid = new Map(localRows.map((r) => [r.uid, r]))
@@ -495,6 +517,8 @@ export class ImapClient {
             if (unread !== local.unread || starred !== local.starred) {
               updateFlags.run(unread, starred, JSON.stringify(flags), folderId, msg.uid)
               flagChanges++
+              touched.push(local.thread_id)
+              dirty = true
             }
           }
 
@@ -511,6 +535,8 @@ export class ImapClient {
               if (!serverUids.has(row.uid)) {
                 del.run(folderId, row.uid)
                 removed++
+                touched.push(row.thread_id)
+                dirty = true
               }
             }
           } else if (localRows.length > serverUids.size) {
@@ -537,6 +563,8 @@ export class ImapClient {
     } finally {
       lock.release()
     }
+
+    return { dirty, touched }
   }
 
   private resolveThreadId(messageId?: string, inReplyTo?: string, references?: string[]): string {

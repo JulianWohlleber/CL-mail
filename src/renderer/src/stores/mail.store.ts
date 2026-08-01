@@ -33,7 +33,7 @@ interface MailState {
 
   // Actions
   loadFolders: (accountId?: string) => Promise<void>
-  loadThreads: (folderId?: string) => Promise<void>
+  loadThreads: (folderId?: string, opts?: { background?: boolean }) => Promise<void>
   /** Append the next page of threads for the current folder. No-op if the
    *  list has already reached the end. Sprint #4 — pages of 100. */
   loadMoreThreads: () => Promise<void>
@@ -91,16 +91,17 @@ export const useMailStore = create<MailState>((set, get) => ({
     }
   },
 
-  loadThreads: async (folderId) => {
+  loadThreads: async (folderId, opts) => {
     const id = folderId || get().currentFolderId
     if (!id) return
 
-    // Only show the loading spinner if we don't already have threads for the
-    // current folder. Background refreshes (called every minute after sync)
-    // would otherwise flash the spinner over the existing list, causing visible
-    // flicker of the whole pane.
+    // Only show the loading spinner for a foreground load without existing data.
+    // Background refreshes (called every minute after sync) must NEVER toggle
+    // loading — otherwise an empty folder flickers EmptyState ↔ "Loading…" on
+    // every sync tick, and a populated one is already guarded by hasExisting.
+    const background = opts?.background === true
     const hasExisting = get().threads.length > 0 && get().currentFolderId === id
-    if (!hasExisting) set({ loading: true })
+    if (!hasExisting && !background) set({ loading: true })
 
     try {
       // Route to the right query shape based on the virtual folder id:

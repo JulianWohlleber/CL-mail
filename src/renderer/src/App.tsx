@@ -89,7 +89,7 @@ export default function App() {
         loadFolders()
         const currentFolder = useMailStore.getState().currentFolderId
         if (currentFolder) {
-          useMailStore.getState().loadThreads(currentFolder)
+          useMailStore.getState().loadThreads(currentFolder, { background: true })
         }
         // Re-fetch the currently-open thread so a new reply that just arrived
         // shows up in the reading pane without the user clicking away and back.

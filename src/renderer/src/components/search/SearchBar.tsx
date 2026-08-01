@@ -9,14 +9,21 @@ export function SearchBar() {
   const exitSearch = useMailStore((s) => s.exitSearch)
   const results = useSearchStore((s) => s.results)
   const inputRef = useRef<HTMLInputElement>(null)
+  const searchDebounce = useRef<ReturnType<typeof setTimeout>>()
 
   const handleChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const val = e.target.value
-      setQuery(val)
-      search(val)
-      // If user clears the search bar, also leave search-results mode.
-      if (!val.trim()) exitSearch()
+      setQuery(val) // keep the input responsive — update the field immediately
+      if (searchDebounce.current) clearTimeout(searchDebounce.current)
+      // If user clears the search bar, run immediately and leave results mode.
+      if (!val.trim()) {
+        search(val)
+        exitSearch()
+        return
+      }
+      // Debounce the FTS round-trip so we fire one query per pause, not per keystroke.
+      searchDebounce.current = setTimeout(() => search(val), 200)
     },
     [setQuery, search, exitSearch]
   )

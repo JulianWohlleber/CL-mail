@@ -86,12 +86,11 @@ export function useKeyboard(
 
     loadBindings()
 
-    // Reload immediately when settings change (custom event fired by ShortcutsEditor)
+    // Reload when settings change (custom event fired by ShortcutsEditor). This
+    // replaces a 5s poll that hit IPC+DB on the main process every 5 seconds for
+    // the app's whole lifetime — pure overhead competing with sync.
     const onSettingsChanged = () => loadBindings()
     window.addEventListener('settings:changed', onSettingsChanged)
-
-    // Slow fallback poll in case an external process changes settings
-    const reloadInterval = setInterval(loadBindings, 5000)
 
     const handleKeyDown = (e: KeyboardEvent) => {
       // If a blocking modal owns focus, skip all global shortcuts so every
@@ -231,7 +230,6 @@ export function useKeyboard(
       document.removeEventListener('keydown', handleKeyDown)
       window.removeEventListener('settings:changed', onSettingsChanged)
       clearTimeout(sequenceTimer.current)
-      clearInterval(reloadInterval)
     }
   }, [preset])
 }
