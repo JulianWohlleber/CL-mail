@@ -25,9 +25,13 @@ assert(/local\.unread === 1 && !serverSeen/.test(imap),
 assert(/local\.starred === 1 \|\| serverFlagged/.test(imap),
   'flag reconcile must be monotonic for starred (local star is never reverted)')
 
-// #9 Empty-scan guard: never delete when the server UID scan returned nothing.
-assert(/serverUids\.size > 0/.test(imap),
-  'removal must be guarded by a non-empty server UID set')
+// #9 Incomplete-scan guard: never delete unless the '1:*' scan returned at least
+// as many UIDs as the mailbox reports messages. A short/interrupted scan on a
+// large folder once cut a 4,784-message Archive down to 13.
+assert(/serverUids\.size >= serverExists/.test(imap),
+  'removal must be guarded by serverUids.size >= mailbox exists (not just > 0)')
+assert(/mailboxStatus\.exists/.test(imap),
+  'the removal guard must compare against the server-reported message count')
 
 // #3 Account-scoped thread resolution: thread ids must never span accounts.
 assert(/message_id_header = \? AND account_id = \?/.test(imap),

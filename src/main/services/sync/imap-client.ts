@@ -496,16 +496,21 @@ export class ImapClient {
 
           const del = this.db.prepare('DELETE FROM messages WHERE folder_id = ? AND uid = ?')
           let removed = 0
-          // Only delete when the server scan actually returned UIDs. An empty set
-          // here (with local rows present) means a failed/partial scan — never
-          // mass-delete a whole folder on that.
-          if (serverUids.size > 0) {
+          // Only delete when the '1:*' scan returned AT LEAST as many UIDs as the
+          // mailbox reports messages. A short set means an incomplete/interrupted
+          // scan (seen on very large folders) — deleting on that wipes the folder
+          // (it once cut a 4,784-message Archive down to 13). Skip removals this
+          // cycle and retry when the scan comes back whole.
+          const serverExists = mailboxStatus.exists || 0
+          if (serverUids.size > 0 && serverUids.size >= serverExists) {
             for (const row of localRows) {
               if (!serverUids.has(row.uid)) {
                 del.run(folderId, row.uid)
                 removed++
               }
             }
+          } else if (localRows.length > serverUids.size) {
+            console.warn(`[Sync] "${imapPath}": skipping removals — scan returned ${serverUids.size}/${serverExists} UIDs (incomplete)`)
           }
           if (flagChanges || removed) {
             console.log(`[Sync] "${imapPath}": reconciled ${flagChanges} flag change(s), removed ${removed} gone from server`)
