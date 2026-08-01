@@ -150,6 +150,7 @@ const MIGRATION_001 = `
   CREATE INDEX IF NOT EXISTS idx_messages_folder ON messages(folder_id);
   CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(date DESC);
   CREATE INDEX IF NOT EXISTS idx_messages_msgid ON messages(message_id_header);
+  CREATE INDEX IF NOT EXISTS idx_messages_account ON messages(account_id);
 
   CREATE TABLE IF NOT EXISTS attachments (
     id TEXT PRIMARY KEY,

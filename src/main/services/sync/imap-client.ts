@@ -150,6 +150,31 @@ export class ImapClient {
     }
   }
 
+  /**
+   * Add or remove IMAP flags (e.g. '\\Seen', '\\Flagged') on messages in a
+   * folder, so a local read/star propagates to the server and other devices.
+   * `uids` are UIDs in `folderPath`.
+   */
+  async setFlags(uids: number[], folderPath: string, flags: string[], action: 'add' | 'remove'): Promise<void> {
+    if (!uids.length) return
+    if (!this.client || !this.connected) {
+      await this.connect()
+    }
+    if (!this.client) throw new Error('IMAP not connected')
+
+    const lock = await this.client.getMailboxLock(folderPath)
+    try {
+      const range = uids.join(',')
+      if (action === 'add') {
+        await this.client.messageFlagsAdd(range, flags, { uid: true })
+      } else {
+        await this.client.messageFlagsRemove(range, flags, { uid: true })
+      }
+    } finally {
+      lock.release()
+    }
+  }
+
   async syncAllFolders(): Promise<void> {
     if (!this.client || !this.connected) throw new Error('Not connected')
 
@@ -188,6 +213,50 @@ export class ImapClient {
         console.error(`[Sync] Error syncing "${mailbox.path}":`, msg)
       }
     }
+
+    // Every folder is reconciled — rebuild the denormalized thread aggregates
+    // from the messages table so reads/stars/moves/removals reflect in the UI.
+    try {
+      this.recomputeThreads()
+    } catch (err) {
+      console.warn('[Sync] recomputeThreads failed:', (err as Error).message)
+    }
+  }
+
+  /**
+   * Rebuild denormalized `threads` columns (unread/starred/count/date/folder)
+   * from the underlying messages, and drop threads that have no messages left.
+   * folder_id uses the same inbox>sent>drafts>other priority the sync applies,
+   * so a thread stays in the inbox while any of its messages is in the inbox and
+   * leaves once they're all archived/moved.
+   */
+  private recomputeThreads(): void {
+    this.db
+      .prepare(
+        `DELETE FROM threads WHERE account_id = ?
+           AND id NOT IN (SELECT DISTINCT thread_id FROM messages WHERE account_id = ?)`
+      )
+      .run(this.accountId, this.accountId)
+
+    this.db
+      .prepare(
+        `UPDATE threads SET
+           unread            = COALESCE((SELECT MAX(m.unread)           FROM messages m WHERE m.thread_id = threads.id), 0),
+           starred           = COALESCE((SELECT MAX(m.starred)          FROM messages m WHERE m.thread_id = threads.id), 0),
+           message_count     = COALESCE((SELECT COUNT(*)                FROM messages m WHERE m.thread_id = threads.id), 0),
+           has_attachments   = COALESCE((SELECT MAX(m.has_attachments)  FROM messages m WHERE m.thread_id = threads.id), 0),
+           last_message_date = COALESCE((SELECT MAX(m.date)             FROM messages m WHERE m.thread_id = threads.id), last_message_date),
+           folder_id = (
+             SELECT m.folder_id FROM messages m
+             JOIN folders f ON f.id = m.folder_id
+             WHERE m.thread_id = threads.id AND m.account_id = threads.account_id
+             ORDER BY CASE f.role WHEN 'inbox' THEN 4 WHEN 'sent' THEN 3 WHEN 'drafts' THEN 2 ELSE 1 END DESC,
+                      m.date DESC
+             LIMIT 1
+           )
+         WHERE account_id = ?`
+      )
+      .run(this.accountId)
   }
 
   private async syncFolder(folderId: string, imapPath: string): Promise<void> {
@@ -205,6 +274,25 @@ export class ImapClient {
       const mailboxStatus = this.client.mailbox
       if (!mailboxStatus?.exists || mailboxStatus.exists === 0) {
         return
+      }
+
+      // UIDVALIDITY guard: if the server renumbered UIDs (mailbox recreated),
+      // every stored UID is meaningless. Purge this folder's local cache and
+      // reset the UID watermark so we re-pull from scratch — instead of the
+      // reconcile below mass-deleting rows and rewriting flags against
+      // mismatched UIDs.
+      const serverUidValidity = mailboxStatus.uidValidity != null ? String(mailboxStatus.uidValidity) : null
+      const uvRow = this.db
+        .prepare('SELECT uidvalidity FROM folders WHERE id = ?')
+        .get(folderId) as { uidvalidity: string | null } | undefined
+      const storedUidValidity = uvRow?.uidvalidity || null
+      if (serverUidValidity && storedUidValidity && storedUidValidity !== serverUidValidity) {
+        console.warn(`[Sync] UIDVALIDITY changed for "${imapPath}" (${storedUidValidity} → ${serverUidValidity}) — purging local cache and re-pulling`)
+        this.db.prepare('DELETE FROM messages WHERE folder_id = ?').run(folderId)
+        this.db.prepare('UPDATE folders SET highestmodseq = NULL WHERE id = ?').run(folderId)
+      }
+      if (serverUidValidity && serverUidValidity !== storedUidValidity) {
+        this.db.prepare('UPDATE folders SET uidvalidity = ? WHERE id = ?').run(serverUidValidity, folderId)
       }
 
       const folderRow = this.db
@@ -360,6 +448,73 @@ export class ImapClient {
         console.log(`[Sync] "${imapPath}": synced ${fetchCount} new messages`)
       }
 
+      // --- Reconcile existing messages against the server -------------------
+      // The append loop above only pulls NEW mail. Without this step a message
+      // read / starred / moved / deleted on ANOTHER device never updates here:
+      // stale unread counts and "ghost" messages left behind after they were
+      // archived elsewhere. We fetch the server's current UID set + flags for
+      // this folder (cheap — no bodies) and:
+      //   (a) update local unread/starred to match the server (authoritative —
+      //       local changes are pushed to the server, see mail.ipc markRead/star),
+      //   (b) delete local messages whose UID is gone from the server (moved or
+      //       expunged on another device).
+      try {
+        const localRows = this.db
+          .prepare('SELECT uid, unread, starred FROM messages WHERE folder_id = ?')
+          .all(folderId) as { uid: number; unread: number; starred: number }[]
+
+        if (localRows.length > 0) {
+          const localByUid = new Map(localRows.map((r) => [r.uid, r]))
+          const serverUids = new Set<number>()
+          const updateFlags = this.db.prepare(
+            'UPDATE messages SET unread = ?, starred = ?, flags = ? WHERE folder_id = ? AND uid = ?'
+          )
+          let flagChanges = 0
+
+          for await (const msg of this.client.fetch({ uid: '1:*' }, { uid: true, flags: true })) {
+            serverUids.add(msg.uid)
+            const local = localByUid.get(msg.uid)
+            if (!local) continue // brand-new UID — handled by the append loop
+            const flags = Array.from(msg.flags || [])
+            const serverSeen = flags.includes('\\Seen')
+            const serverFlagged = flags.includes('\\Flagged')
+            // Monotonic reconcile: a message becomes read/starred when EITHER the
+            // server OR the local DB says so — we never revert a local read/star
+            // just because the server hasn't caught up yet (which would flicker a
+            // just-read mail back to unread during a sync race or while offline).
+            // "mark unread"/"unstar" from another device is intentionally NOT
+            // propagated — a rare, low-impact trade for not needing a durable
+            // pending-op queue. Local changes ARE pushed to the server (mail.ipc),
+            // so cross-device read/star still propagates the normal way.
+            const unread = local.unread === 1 && !serverSeen ? 1 : 0
+            const starred = local.starred === 1 || serverFlagged ? 1 : 0
+            if (unread !== local.unread || starred !== local.starred) {
+              updateFlags.run(unread, starred, JSON.stringify(flags), folderId, msg.uid)
+              flagChanges++
+            }
+          }
+
+          const del = this.db.prepare('DELETE FROM messages WHERE folder_id = ? AND uid = ?')
+          let removed = 0
+          // Only delete when the server scan actually returned UIDs. An empty set
+          // here (with local rows present) means a failed/partial scan — never
+          // mass-delete a whole folder on that.
+          if (serverUids.size > 0) {
+            for (const row of localRows) {
+              if (!serverUids.has(row.uid)) {
+                del.run(folderId, row.uid)
+                removed++
+              }
+            }
+          }
+          if (flagChanges || removed) {
+            console.log(`[Sync] "${imapPath}": reconciled ${flagChanges} flag change(s), removed ${removed} gone from server`)
+          }
+        }
+      } catch (reconErr) {
+        console.warn(`[Sync] Reconcile error in "${imapPath}": ${(reconErr as Error).message}`)
+      }
+
       // Update folder counts
       const counts = this.db.prepare(`
         SELECT COUNT(*) as total, COALESCE(SUM(unread), 0) as unread
@@ -376,18 +531,22 @@ export class ImapClient {
   }
 
   private resolveThreadId(messageId?: string, inReplyTo?: string, references?: string[]): string {
+    // Scope lookups to THIS account: two accounts can legitimately hold the same
+    // Message-ID (shared mailing lists, dual-addressed threads). Without the
+    // account filter a thread_id would span accounts, and the account-scoped
+    // thread recompute/delete could then orphan the other account's messages.
     if (inReplyTo) {
       const existing = this.db
-        .prepare('SELECT thread_id FROM messages WHERE message_id_header = ? LIMIT 1')
-        .get(inReplyTo) as { thread_id: string } | undefined
+        .prepare('SELECT thread_id FROM messages WHERE message_id_header = ? AND account_id = ? LIMIT 1')
+        .get(inReplyTo, this.accountId) as { thread_id: string } | undefined
       if (existing) return existing.thread_id
     }
 
     if (references?.length) {
       for (const ref of references) {
         const existing = this.db
-          .prepare('SELECT thread_id FROM messages WHERE message_id_header = ? LIMIT 1')
-          .get(ref) as { thread_id: string } | undefined
+          .prepare('SELECT thread_id FROM messages WHERE message_id_header = ? AND account_id = ? LIMIT 1')
+          .get(ref, this.accountId) as { thread_id: string } | undefined
         if (existing) return existing.thread_id
       }
     }

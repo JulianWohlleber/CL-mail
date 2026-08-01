@@ -92,6 +92,38 @@ export function registerMailHandlers(db: Database.Database): void {
     }
   }
 
+  /**
+   * Push a flag change (\Seen, \Flagged) for a whole thread to the IMAP server,
+   * so reads/stars propagate to other devices AND survive the next sync's
+   * server-authoritative flag reconciliation. Best-effort — mirrors
+   * imapMoveThread. Without this, a local read would be re-marked unread on the
+   * next sync (server still shows it unread).
+   */
+  const imapSetThreadFlags = (threadId: string, flags: string[], action: 'add' | 'remove'): void => {
+    const sm = services.getSyncManager()
+    if (!sm) return
+    const loc = threadMessageLocations(threadId)
+    if (!loc) return
+    const client = sm.getClient(loc.accountId)
+    if (!client) return
+    const grouped = new Map<string, number[]>()
+    for (const m of loc.messages) {
+      if (!m.oldFolder) continue
+      const arr = grouped.get(m.oldFolder) || []
+      arr.push(m.uid)
+      grouped.set(m.oldFolder, arr)
+    }
+    ;(async () => {
+      for (const [folder, uids] of grouped) {
+        try {
+          await client.setFlags(uids, folder, flags, action)
+        } catch (err) {
+          console.warn(`[Mail] IMAP setFlags failed (${flags.join(',')} ${action} in ${folder}):`, (err as Error).message)
+        }
+      }
+    })()
+  }
+
   function getSmtpClient(accountId: string): SmtpClient {
     let client = smtpClients.get(accountId)
     if (!client) {
@@ -263,6 +295,7 @@ export function registerMailHandlers(db: Database.Database): void {
   ipcMain.handle(IPC.MAIL_MARK_READ, (_event, threadId: string) => {
     db.prepare('UPDATE messages SET unread = 0 WHERE thread_id = ?').run(threadId)
     db.prepare('UPDATE threads SET unread = 0 WHERE id = ?').run(threadId)
+    imapSetThreadFlags(threadId, ['\\Seen'], 'add')
     refreshVault(threadId)
     return { success: true }
   })
@@ -270,6 +303,7 @@ export function registerMailHandlers(db: Database.Database): void {
   ipcMain.handle(IPC.MAIL_MARK_UNREAD, (_event, threadId: string) => {
     db.prepare('UPDATE messages SET unread = 1 WHERE thread_id = ?').run(threadId)
     db.prepare('UPDATE threads SET unread = 1 WHERE id = ?').run(threadId)
+    imapSetThreadFlags(threadId, ['\\Seen'], 'remove')
     refreshVault(threadId)
     return { success: true }
   })
@@ -277,12 +311,16 @@ export function registerMailHandlers(db: Database.Database): void {
   // Star/unstar
   ipcMain.handle(IPC.MAIL_STAR, (_event, threadId: string) => {
     db.prepare('UPDATE threads SET starred = 1 WHERE id = ?').run(threadId)
+    db.prepare('UPDATE messages SET starred = 1 WHERE thread_id = ?').run(threadId)
+    imapSetThreadFlags(threadId, ['\\Flagged'], 'add')
     refreshVault(threadId)
     return { success: true }
   })
 
   ipcMain.handle(IPC.MAIL_UNSTAR, (_event, threadId: string) => {
     db.prepare('UPDATE threads SET starred = 0 WHERE id = ?').run(threadId)
+    db.prepare('UPDATE messages SET starred = 0 WHERE thread_id = ?').run(threadId)
+    imapSetThreadFlags(threadId, ['\\Flagged'], 'remove')
     refreshVault(threadId)
     return { success: true }
   })
