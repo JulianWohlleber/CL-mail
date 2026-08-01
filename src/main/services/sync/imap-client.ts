@@ -20,6 +20,11 @@ export class ImapClient {
   private config: ImapConfig
   private client: ImapFlow | null = null
   private connected = false
+  // Per-folder timestamp of the last full flag/removal reconcile. Lets us skip
+  // the expensive whole-folder '1:*' scan on cycles where nothing changed —
+  // the scan is what periodically stalled the (synchronous) main process and
+  // made keyboard navigation hang.
+  private lastReconcile = new Map<string, number>()
 
   constructor(db: Database.Database, accountId: string, config: ImapConfig) {
     this.db = db
@@ -474,6 +479,19 @@ export class ImapClient {
         console.log(`[Sync] "${imapPath}": synced ${fetchCount} new messages`)
       }
 
+      // Throttle the full reconcile: skip the expensive whole-folder '1:*' scan
+      // on cycles where the server's message count matches ours (no add/remove)
+      // AND we reconciled this folder recently. Flag changes from other devices
+      // are still caught on the periodic (5-min) pass. This keeps quiet cycles
+      // off the synchronous main thread so keyboard navigation stays responsive.
+      const serverCount = mailboxStatus.exists || 0
+      const localCountNow = (this.db
+        .prepare('SELECT COUNT(*) AS c FROM messages WHERE folder_id = ?')
+        .get(folderId) as { c: number }).c
+      const dueForPeriodicReconcile =
+        Date.now() - (this.lastReconcile.get(folderId) || 0) > 5 * 60 * 1000
+      if (serverCount !== localCountNow || dueForPeriodicReconcile) {
+        this.lastReconcile.set(folderId, Date.now())
       // --- Reconcile existing messages against the server -------------------
       // The append loop above only pulls NEW mail. Without this step a message
       // read / starred / moved / deleted on ANOTHER device never updates here:
@@ -549,6 +567,7 @@ export class ImapClient {
       } catch (reconErr) {
         console.warn(`[Sync] Reconcile error in "${imapPath}": ${(reconErr as Error).message}`)
       }
+      } // end throttled reconcile
 
       // Update folder counts
       const counts = this.db.prepare(`

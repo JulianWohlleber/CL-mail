@@ -11,6 +11,11 @@ function recordUsage(action: string): void {
   try { (window.api as any).recordUsage?.(action) } catch { /* ignore */ }
 }
 
+// Debounce auto-mark-read: flying through the list with j/k must not fire a DB
+// write + IMAP \Seen push for every thread skimmed past. We mark read only once
+// the user has stayed on a thread briefly.
+let markReadTimer: ReturnType<typeof setTimeout> | undefined
+
 interface MailState {
   threads: Thread[]
   selectedThreadId: string | null
@@ -213,13 +218,19 @@ export const useMailStore = create<MailState>((set, get) => ({
       // Ignore if the user already moved on to another thread while we awaited.
       if (get().selectedThreadId !== threadId) return
       set({ selectedThread: thread })
-      // Mark as read
-      await window.api.markRead(threadId)
-      set((state) => ({
-        threads: state.threads.map((t) =>
-          t.id === threadId ? { ...t, unread: false } : t
-        )
-      }))
+      // Mark as read — debounced so rapid j/k navigation doesn't hit the DB +
+      // server for every thread it passes through. Only fires if the user is
+      // still on this thread ~600ms later.
+      if (markReadTimer) clearTimeout(markReadTimer)
+      markReadTimer = setTimeout(() => {
+        if (get().selectedThreadId !== threadId) return
+        window.api.markRead(threadId)
+        set((state) => ({
+          threads: state.threads.map((t) =>
+            t.id === threadId ? { ...t, unread: false } : t
+          )
+        }))
+      }, 600)
     } catch (err) {
       set({ error: (err as Error).message })
     }

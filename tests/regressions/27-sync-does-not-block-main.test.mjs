@@ -49,5 +49,15 @@ assert(/setTimeout\(\(\) => search\(val\)/.test(searchBar),
 const mailStore = read('src/renderer/src/stores/mail.store.ts')
 assert(/opts\?\.background/.test(mailStore) && /!hasExisting && !background/.test(mailStore),
   'loadThreads must support a background mode that never toggles the spinner')
+// Auto-mark-read must be debounced so j/k navigation doesn't fire a DB write +
+// IMAP push per thread skimmed past (the reported keyboard-nav hang).
+assert(/markReadTimer/.test(mailStore) && /setTimeout\(/.test(mailStore),
+  'selectThread must debounce mark-read')
+assert(!/await window\.api\.markRead\(threadId\)/.test(mailStore),
+  'mark-read must not be awaited on the select critical path')
+
+// The full '1:*' reconcile scan must be throttled, not run every 60s cycle.
+assert(/lastReconcile/.test(imap) && /dueForPeriodicReconcile/.test(imap),
+  'the reconcile scan must be throttled (skip when unchanged + reconciled recently)')
 
 console.log('ok')
