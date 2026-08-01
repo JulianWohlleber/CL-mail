@@ -162,6 +162,22 @@ export default function App() {
     [folders, setCurrentFolder]
   )
 
+  // Cycle the active mailbox (account) by delta, wrapping around. From the
+  // unified "All Inboxes" view, Cmd+Down starts at the first account and Cmd+Up
+  // at the last. Reads live state so it's never stale. setActiveAccount also
+  // switches to that account's inbox.
+  const switchAccount = useCallback((delta: number) => {
+    const { accounts: accs, activeAccountId: active, setActiveAccount } = useAccountsStore.getState()
+    if (accs.length === 0) return
+    const onAllInboxes = useMailStore.getState().currentFolderId === ALL_INBOXES_ID
+    const currentIdx = onAllInboxes ? -1 : accs.findIndex((a) => a.id === active)
+    const idx =
+      currentIdx === -1
+        ? delta > 0 ? 0 : accs.length - 1
+        : (currentIdx + delta + accs.length) % accs.length
+    setActiveAccount(accs[idx].id)
+  }, [])
+
   // Keyboard shortcut handlers
   const keyHandlers: Partial<Record<ActionName, () => void>> = {
     'navigate.down': () => navigateThread('down'),
@@ -174,6 +190,9 @@ export default function App() {
     'navigate.archive': () => goToFolder('archive'),
     'navigate.starred': () => goToFolder('starred'),
     'navigate.trash': () => goToFolder('trash'),
+    'navigate.next-account': () => switchAccount(1),
+    'navigate.prev-account': () => switchAccount(-1),
+    'navigate.all-inboxes': () => setCurrentFolder(ALL_INBOXES_ID, 'inbox'),
 
     'thread.archive': () => { console.log('[App] Archive shortcut, selected:', selectedThreadId, 'bulk:', selectedIds.length); archive() },
     'thread.trash': () => { console.log('[App] Trash shortcut, selected:', selectedThreadId, 'bulk:', selectedIds.length); trash() },

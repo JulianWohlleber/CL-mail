@@ -27,7 +27,7 @@ assert.match(
 // Must blur the input before falling through.
 assert.match(
   src,
-  /isInput[\s\S]{0,1500}\.blur\(\)/,
+  /isInput[\s\S]{0,2200}\.blur\(\)/,
   "useKeyboard no longer blurs the input when an empty-input shortcut fires."
 )
 

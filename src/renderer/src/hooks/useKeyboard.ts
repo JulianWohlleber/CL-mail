@@ -145,7 +145,12 @@ export function useKeyboard(
       if (isInput) {
         if (e.metaKey || e.ctrlKey) {
           const editKeys = ['a', 'c', 'v', 'x', 'z', 'y']
-          if (editKeys.includes(e.key.toLowerCase())) {
+          // Cmd+Arrow is native text navigation inside a field (line/document
+          // start-end), so it must reach the input — never let it fire a global
+          // shortcut (e.g. mailbox switch) or the caret would jump AND the app
+          // would switch account while the user is typing.
+          const isArrow = e.key.startsWith('Arrow')
+          if (editKeys.includes(e.key.toLowerCase()) || isArrow) {
             return
           }
           // Other Cmd-shortcuts fall through to global handler

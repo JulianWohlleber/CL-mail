@@ -14,6 +14,10 @@ export const superhumanKeymap: Keymap = [
   { key: 'g a', action: 'navigate.archive' },
   { key: 'g t', action: 'navigate.trash' },
   { key: 'g r', action: 'navigate.starred' },
+  // Mailbox (account) switching
+  { key: 'Cmd+ArrowDown', action: 'navigate.next-account' },
+  { key: 'Cmd+ArrowUp', action: 'navigate.prev-account' },
+  { key: 'Cmd+ArrowLeft', action: 'navigate.all-inboxes' },
 
   // Thread actions
   { key: 'e', action: 'thread.archive' },

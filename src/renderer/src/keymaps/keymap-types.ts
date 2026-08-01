@@ -12,6 +12,7 @@ export type ActionName =
   | 'navigate.trash'
   | 'navigate.next-account'
   | 'navigate.prev-account'
+  | 'navigate.all-inboxes'
   // Thread actions
   | 'thread.archive'
   | 'thread.delete'
