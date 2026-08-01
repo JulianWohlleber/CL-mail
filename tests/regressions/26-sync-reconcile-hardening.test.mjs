@@ -17,6 +17,11 @@ assert(/UIDVALIDITY changed/.test(imap) && /DELETE FROM messages WHERE folder_id
   'UIDVALIDITY change must purge the folder cache')
 assert(/UPDATE folders SET highestmodseq = NULL/.test(imap),
   'UIDVALIDITY change must reset the UID watermark so the folder re-pulls from scratch')
+// The stored uidvalidity must be coerced to String before comparison — the column
+// has INTEGER affinity, so a number-vs-string mismatch would misfire the guard on
+// EVERY sync and purge/re-pull every folder each cycle.
+assert(/String\(uvRow\.uidvalidity\)/.test(imap),
+  'stored uidvalidity must be coerced to String to avoid a number/string false-positive')
 
 // #2/#4 Monotonic flag reconcile: never revert a local read/star from the server
 // (avoids a just-read mail flickering back to unread on a sync race / offline).

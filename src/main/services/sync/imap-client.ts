@@ -284,8 +284,12 @@ export class ImapClient {
       const serverUidValidity = mailboxStatus.uidValidity != null ? String(mailboxStatus.uidValidity) : null
       const uvRow = this.db
         .prepare('SELECT uidvalidity FROM folders WHERE id = ?')
-        .get(folderId) as { uidvalidity: string | null } | undefined
-      const storedUidValidity = uvRow?.uidvalidity || null
+        .get(folderId) as { uidvalidity: string | number | null } | undefined
+      // Coerce to string: the column has INTEGER affinity, so a value we stored
+      // as a string reads back as a number — and `number !== string` would make
+      // this guard misfire on EVERY sync ("1774618097 → 1774618097"), purging and
+      // re-pulling every folder each cycle.
+      const storedUidValidity = uvRow?.uidvalidity != null ? String(uvRow.uidvalidity) : null
       if (serverUidValidity && storedUidValidity && storedUidValidity !== serverUidValidity) {
         console.warn(`[Sync] UIDVALIDITY changed for "${imapPath}" (${storedUidValidity} → ${serverUidValidity}) — purging local cache and re-pulling`)
         this.db.prepare('DELETE FROM messages WHERE folder_id = ?').run(folderId)
