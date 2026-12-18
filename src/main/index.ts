@@ -8,6 +8,7 @@ import { SnoozeScheduler } from './services/snooze/snooze-scheduler'
 import { services } from './services/registry'
 import { setupMenu } from './menu'
 import { IPC } from '@shared/ipc-channels'
+import { perf } from './services/perf/perf-log'
 
 // Prevent EPIPE and other connection errors from crashing the app
 process.on('uncaughtException', (err) => {
@@ -64,6 +65,21 @@ function createWindow(): void {
 
 app.whenReady().then(() => {
   electronApp.setAppUserModelId('com.mailspace.app')
+
+  // Start the performance log FIRST, and wrap ipcMain.handle so every IPC
+  // handler is timed and labels the stall-detector breadcrumb — a synchronous
+  // handler that freezes the loop is then attributed to its channel.
+  perf.start()
+  const originalHandle = ipcMain.handle.bind(ipcMain)
+  ;(ipcMain as unknown as { handle: typeof ipcMain.handle }).handle = ((
+    channel: string,
+    listener: (...a: any[]) => any
+  ) =>
+    originalHandle(channel, (event: any, ...args: any[]) =>
+      perf.timeAsync(`ipc:${channel}`, () => listener(event, ...args))
+    )) as typeof ipcMain.handle
+  // Renderer reports UI-thread jank (long tasks) here so it lands in the same log.
+  ipcMain.on('perf:longtask', (_e, data) => perf.event('longtask', data))
 
   app.on('browser-window-created', (_, window) => {
     optimizer.watchWindowShortcuts(window)

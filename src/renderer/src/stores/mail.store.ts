@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { Thread, Message, Folder } from '@shared/types/mail'
 import { ALL_INBOXES_ID, SEARCH_RESULTS_ID } from '@shared/constants'
+import { setPerfContext } from '../perf'
 
 /**
  * Fire-and-forget local usage counter (sprint #7). The main process no-ops
@@ -15,6 +16,27 @@ function recordUsage(action: string): void {
 // write + IMAP \Seen push for every thread skimmed past. We mark read only once
 // the user has stayed on a thread briefly.
 let markReadTimer: ReturnType<typeof setTimeout> | undefined
+
+// Delay-gate the list spinner. A foreground load flips `loading` true only if
+// listMail hasn't resolved within this window, so a fast query (the common case)
+// never flashes "Loading…" — only a genuinely slow cold load shows the spinner.
+const SPINNER_DELAY_MS = 150
+
+/**
+ * A reversible action, newest last. Cmd+Z pops the most recent and inverts it.
+ * We store the state to RESTORE (original folder, original flag value) rather
+ * than "the opposite of now", so an undo is correct even if a background sync
+ * touched the thread in between.
+ */
+type UndoEntry =
+  | { type: 'move'; label: string; items: { threadId: string; toFolderId: string }[] }
+  | { type: 'star'; label: string; items: { threadId: string; starred: boolean }[] }
+  | { type: 'read'; label: string; items: { threadId: string; unread: boolean }[] }
+
+const UNDO_LIMIT = 25
+function pushUndoEntry(stack: UndoEntry[], entry: UndoEntry): UndoEntry[] {
+  return [...stack.slice(-(UNDO_LIMIT - 1)), entry]
+}
 
 interface MailState {
   threads: Thread[]
@@ -51,6 +73,10 @@ interface MailState {
   moveTo: (folderId: string, threadId?: string) => Promise<void>
   toggleStar: (threadId?: string) => Promise<void>
   toggleRead: (threadId?: string) => Promise<void>
+  /** Reversible-action history (newest last). Cmd+Z pops and inverts the last. */
+  undoStack: UndoEntry[]
+  /** Reverse the most recent archive/trash/move/star/read action. No-op if empty. */
+  undo: () => Promise<void>
   setCurrentFolder: (folderId: string, role?: string) => void
   // Multi-selection
   toggleSelect: (threadId?: string) => void
@@ -68,6 +94,7 @@ export const useMailStore = create<MailState>((set, get) => ({
   selectedThreadId: null,
   selectedThread: null,
   selectedIds: [],
+  undoStack: [],
   folders: [],
   currentFolderId: null,
   currentFolderRole: 'inbox',
@@ -100,13 +127,25 @@ export const useMailStore = create<MailState>((set, get) => ({
     const id = folderId || get().currentFolderId
     if (!id) return
 
-    // Only show the loading spinner for a foreground load without existing data.
-    // Background refreshes (called every minute after sync) must NEVER toggle
-    // loading — otherwise an empty folder flickers EmptyState ↔ "Loading…" on
-    // every sync tick, and a populated one is already guarded by hasExisting.
+    // Show the loading spinner only for a foreground load without existing data,
+    // and only if it's actually slow. Background refreshes (every minute after
+    // sync) must NEVER toggle loading — an empty folder would flicker EmptyState
+    // ↔ "Loading…" on every sync tick. Even a foreground load DELAY-GATES the
+    // spinner: `loading` flips true only if listMail hasn't resolved within
+    // SPINNER_DELAY_MS, so the common fast case (incl. archiving to empty then
+    // switching folder/account via the new Cmd shortcuts) never flashes it.
     const background = opts?.background === true
     const hasExisting = get().threads.length > 0 && get().currentFolderId === id
-    if (!hasExisting && !background) set({ loading: true })
+    let spinnerTimer: ReturnType<typeof setTimeout> | undefined
+    if (!hasExisting && !background) {
+      spinnerTimer = setTimeout(() => {
+        // Only if we're still on this folder and still have nothing to show.
+        if (get().currentFolderId === id && get().threads.length === 0) set({ loading: true })
+      }, SPINNER_DELAY_MS)
+    }
+    const settleSpinner = (): void => {
+      if (spinnerTimer) { clearTimeout(spinnerTimer); spinnerTimer = undefined }
+    }
 
     try {
       // Route to the right query shape based on the virtual folder id:
@@ -119,12 +158,14 @@ export const useMailStore = create<MailState>((set, get) => ({
         listOptions = { allInboxes: true, limit: PAGE_SIZE }
       } else if (id === SEARCH_RESULTS_ID) {
         const q = get().searchQuery
-        if (!q) { set({ loading: false }); return }
+        if (!q) { settleSpinner(); set({ loading: false }); return }
         listOptions = { searchText: q, limit: PAGE_SIZE }
       } else {
         listOptions = { folderId: id, limit: PAGE_SIZE }
       }
       const threads = await window.api.listMail(listOptions)
+      // Query is back — cancel the pending spinner so it can never flash now.
+      settleSpinner()
       // Sprint #4: track whether we've drained the folder so the infinite
       // scroller in MailList knows when to stop asking for more.
       set({ endReached: threads.length < PAGE_SIZE })
@@ -150,6 +191,7 @@ export const useMailStore = create<MailState>((set, get) => ({
         get().selectThread(threads[0].id)
       }
     } catch (err) {
+      settleSpinner()
       set({ error: (err as Error).message, loading: false })
     }
   },
@@ -184,6 +226,7 @@ export const useMailStore = create<MailState>((set, get) => ({
   },
 
   selectThread: async (threadId) => {
+    setPerfContext('select-thread')
     if (!threadId) {
       // No explicit id — keep current selection (re-fetching if needed),
       // otherwise fall back to the first thread.
@@ -276,6 +319,34 @@ export const useMailStore = create<MailState>((set, get) => ({
       }
     }
 
+    // Capture where each thread lives NOW so Cmd+Z can put it back exactly there.
+    const undoItems = ids
+      .map((id) => {
+        const t = threads.find((x) => x.id === id)
+        return t ? { threadId: id, toFolderId: t.folderId } : null
+      })
+      .filter((x): x is { threadId: string; toFolderId: string } => x !== null)
+
+    // Snapshot for rollback if the whole archive fails on the server.
+    const prevThreads = threads
+    const prevSelectedId = selectedThreadId
+    const prevSelectedThread = get().selectedThread
+    const selectionWasArchived = idSet.has(selectedThreadId || '')
+
+    // OPTIMISTIC: update the UI immediately, BEFORE the IPC round-trip, so the
+    // thread disappears and the cursor advances instantly even if the main
+    // process is briefly busy (a sync burst, a vault write). The IPCs fire right
+    // after; the undo entry is pushed only once the server confirms.
+    set((state) => ({
+      threads: state.threads.filter((t) => !idSet.has(t.id)),
+      selectedIds: [],
+      selectedThreadId: selectionWasArchived ? (nextThread?.id || null) : state.selectedThreadId,
+      selectedThread: selectionWasArchived ? null : state.selectedThread
+    }))
+    if (nextThread && selectionWasArchived) {
+      get().selectThread(nextThread.id)
+    }
+
     console.log('[Store] archive() firing, ids:', ids)
     try {
       const results = await Promise.all(ids.map((id) => window.api.archive(id)))
@@ -286,30 +357,30 @@ export const useMailStore = create<MailState>((set, get) => ({
       }
       console.log(`[Store] archive() done — ${successCount}/${ids.length} archived`)
 
-      // Surface a quick toast so the user gets immediate feedback even if the
-      // list filter below somehow doesn't re-render.
-      if (successCount > 0) {
-        try {
-          const { useUIStore } = await import('./ui.store')
-          useUIStore.getState().showUndoToast(
-            successCount === 1 ? 'Archived' : `Archived ${successCount}`,
-            ids[0]
-          )
-        } catch { /* ignore toast errors */ }
-      }
+      // NOTE: we do NOT roll back on a reported success:false. Matching the
+      // long-standing behavior, the thread stays removed from the view and the
+      // next sync reconciles the truth — a `success:false` here means the
+      // account is missing an Archive folder (a setup problem to fix at the
+      // account level), not that the user's intent should be visually undone.
+      // We only re-add on a HARD throw (IPC/channel error) in catch below.
 
-      set((state) => ({
-        threads: state.threads.filter((t) => !idSet.has(t.id)),
-        selectedIds: [],
-        selectedThreadId: idSet.has(selectedThreadId || '') ? (nextThread?.id || null) : state.selectedThreadId,
-        selectedThread: idSet.has(selectedThreadId || '') ? null : state.selectedThread
-      }))
-
-      if (nextThread && idSet.has(selectedThreadId || '')) {
-        get().selectThread(nextThread.id)
+      // Record for Cmd+Z and surface a quick toast.
+      if (successCount > 0 && undoItems.length > 0) {
+        set((state) => ({
+          undoStack: pushUndoEntry(state.undoStack, { type: 'move', label: 'Archive', items: undoItems })
+        }))
       }
+      try {
+        const { useUIStore } = await import('./ui.store')
+        useUIStore.getState().showUndoToast(
+          successCount === 1 ? 'Archived' : `Archived ${successCount}`,
+          ids[0]
+        )
+      } catch { /* ignore toast errors */ }
     } catch (err) {
       console.error('[Store] Archive failed:', err)
+      // Restore the optimistic removal on a hard failure.
+      set({ threads: prevThreads, selectedThreadId: prevSelectedId, selectedThread: prevSelectedThread })
     }
   },
 
@@ -335,21 +406,44 @@ export const useMailStore = create<MailState>((set, get) => ({
       }
     }
 
+    // Capture current locations so Cmd+Z can restore each thread's folder.
+    const undoItems = ids
+      .map((id) => {
+        const t = threads.find((x) => x.id === id)
+        return t ? { threadId: id, toFolderId: t.folderId } : null
+      })
+      .filter((x): x is { threadId: string; toFolderId: string } => x !== null)
+
+    // Snapshot for rollback if the whole trash fails on the server.
+    const prevThreads = threads
+    const prevSelectedId = selectedThreadId
+    const prevSelectedThread = get().selectedThread
+    const selectionWasTrashed = idSet.has(selectedThreadId || '')
+
+    // OPTIMISTIC: remove and advance the cursor immediately, before the IPC.
+    set((state) => ({
+      threads: state.threads.filter((t) => !idSet.has(t.id)),
+      selectedIds: [],
+      selectedThreadId: selectionWasTrashed ? (nextThread?.id || null) : state.selectedThreadId,
+      selectedThread: selectionWasTrashed ? null : state.selectedThread
+    }))
+    if (nextThread && selectionWasTrashed) {
+      get().selectThread(nextThread.id)
+    }
+
     try {
-      await Promise.all(ids.map((id) => window.api.trash(id)))
-
-      set((state) => ({
-        threads: state.threads.filter((t) => !idSet.has(t.id)),
-        selectedIds: [],
-        selectedThreadId: idSet.has(selectedThreadId || '') ? (nextThread?.id || null) : state.selectedThreadId,
-        selectedThread: idSet.has(selectedThreadId || '') ? null : state.selectedThread
-      }))
-
-      if (nextThread && idSet.has(selectedThreadId || '')) {
-        get().selectThread(nextThread.id)
+      const results = await Promise.all(ids.map((id) => window.api.trash(id)))
+      const successCount = results.filter((r: any) => r?.success).length
+      // Like archive: keep the optimistic removal even on success:false (the next
+      // sync reconciles); only re-add on a hard throw (catch below).
+      if (successCount > 0 && undoItems.length > 0) {
+        set((state) => ({
+          undoStack: pushUndoEntry(state.undoStack, { type: 'move', label: 'Trash', items: undoItems })
+        }))
       }
     } catch (err) {
       console.error('[Store] Trash failed:', err)
+      set({ threads: prevThreads, selectedThreadId: prevSelectedId, selectedThread: prevSelectedThread })
     }
   },
 
@@ -360,6 +454,7 @@ export const useMailStore = create<MailState>((set, get) => ({
     // If the thread is already in this folder, no-op
     const thread = get().threads.find((t) => t.id === id)
     if (thread?.folderId === folderId) return
+    const originalFolderId = thread?.folderId
 
     // Find next thread before removing from current list
     const { threads, selectedThreadId, currentFolderId } = get()
@@ -368,6 +463,17 @@ export const useMailStore = create<MailState>((set, get) => ({
 
     try {
       await window.api.moveMail(id, folderId)
+
+      // Record for Cmd+Z: move it back to where it came from.
+      if (originalFolderId) {
+        set((state) => ({
+          undoStack: pushUndoEntry(state.undoStack, {
+            type: 'move',
+            label: 'Move',
+            items: [{ threadId: id, toFolderId: originalFolderId }]
+          })
+        }))
+      }
 
       // Only remove from current list if we moved it OUT of the current folder
       if (folderId !== currentFolderId) {
@@ -392,7 +498,8 @@ export const useMailStore = create<MailState>((set, get) => ({
     const thread = get().threads.find((t) => t.id === id)
     if (!thread) return
 
-    if (thread.starred) {
+    const wasStarred = thread.starred
+    if (wasStarred) {
       await window.api.unstar(id)
     } else {
       await window.api.star(id)
@@ -401,7 +508,12 @@ export const useMailStore = create<MailState>((set, get) => ({
     set((state) => ({
       threads: state.threads.map((t) =>
         t.id === id ? { ...t, starred: !t.starred } : t
-      )
+      ),
+      undoStack: pushUndoEntry(state.undoStack, {
+        type: 'star',
+        label: wasStarred ? 'Unstar' : 'Star',
+        items: [{ threadId: id, starred: wasStarred }]
+      })
     }))
   },
 
@@ -412,7 +524,8 @@ export const useMailStore = create<MailState>((set, get) => ({
     const thread = get().threads.find((t) => t.id === id)
     if (!thread) return
 
-    if (thread.unread) {
+    const wasUnread = thread.unread
+    if (wasUnread) {
       await window.api.markRead(id)
     } else {
       await window.api.markUnread(id)
@@ -421,11 +534,53 @@ export const useMailStore = create<MailState>((set, get) => ({
     set((state) => ({
       threads: state.threads.map((t) =>
         t.id === id ? { ...t, unread: !t.unread } : t
-      )
+      ),
+      undoStack: pushUndoEntry(state.undoStack, {
+        type: 'read',
+        label: wasUnread ? 'Mark unread' : 'Mark read',
+        items: [{ threadId: id, unread: wasUnread }]
+      })
     }))
   },
 
+  undo: async () => {
+    const stack = get().undoStack
+    if (stack.length === 0) {
+      console.log('[Store] undo(): nothing to undo')
+      return
+    }
+    const entry = stack[stack.length - 1]
+    // Pop first so a failed inverse doesn't leave the same entry to retry forever.
+    set((state) => ({ undoStack: state.undoStack.slice(0, -1) }))
+
+    try {
+      if (entry.type === 'move') {
+        await Promise.all(
+          entry.items.map((it) => window.api.moveMail(it.threadId, it.toFolderId))
+        )
+      } else if (entry.type === 'star') {
+        await Promise.all(
+          entry.items.map((it) =>
+            it.starred ? window.api.star(it.threadId) : window.api.unstar(it.threadId)
+          )
+        )
+      } else if (entry.type === 'read') {
+        await Promise.all(
+          entry.items.map((it) =>
+            it.unread ? window.api.markUnread(it.threadId) : window.api.markRead(it.threadId)
+          )
+        )
+      }
+      // Re-read the current folder so restored threads reappear / flags update.
+      // Background so the reload doesn't flash the full-screen spinner.
+      await get().loadThreads(get().currentFolderId || undefined, { background: true })
+    } catch (err) {
+      console.error(`[Store] Undo (${entry.label}) failed:`, err)
+    }
+  },
+
   setCurrentFolder: (folderId, role) => {
+    setPerfContext('switch-folder')
     set({
       currentFolderId: folderId,
       currentFolderRole: role || 'custom',

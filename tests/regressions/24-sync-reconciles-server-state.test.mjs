@@ -31,10 +31,10 @@ assert(/serverUids\.has\(/.test(src) && /DELETE FROM messages WHERE folder_id = 
   'syncFolder no longer removes local messages missing from the server')
 
 // (d) Thread aggregates are recomputed after syncing all folders.
-assert(/recomputeThreads\s*\(\s*\)/.test(src), 'recomputeThreads is not called')
+assert(/recomputeThreads\(\[\.\.\.touchedThreads\]\)/.test(src), 'recomputeThreads is not called (scoped to touched)')
 assert(/private\s+recomputeThreads\s*\(/.test(src), 'recomputeThreads is not defined')
 // It rebuilds folder_id with inbox priority and drops empty threads.
-assert(/DELETE FROM threads[\s\S]*NOT IN \(SELECT DISTINCT thread_id FROM messages/.test(src),
+assert(/DELETE FROM threads[\s\S]*NOT EXISTS \(SELECT 1 FROM messages m WHERE m\.thread_id = threads\.id\)/.test(src),
   'recomputeThreads must drop threads with no remaining messages')
 assert(/WHEN 'inbox' THEN 4/.test(src),
   'recomputeThreads must pick thread folder_id by inbox>sent>drafts>other priority')

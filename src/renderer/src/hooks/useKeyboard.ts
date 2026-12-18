@@ -51,10 +51,15 @@ function buildBindingMaps(keymap: Keymap) {
 
 export function useKeyboard(
   handlers: Partial<Record<ActionName, ActionHandler>>,
-  preset: string = 'superhuman'
+  preset: string = 'superhuman',
+  options: { onMailboxNumber?: (n: number) => void } = {}
 ) {
   const handlersRef = useRef(handlers)
   handlersRef.current = handlers
+  // Options can change every render; keep them in a ref so the (preset-scoped)
+  // keydown listener always sees the latest without re-subscribing.
+  const optionsRef = useRef(options)
+  optionsRef.current = options
 
   const sequenceBuffer = useRef('')
   const sequenceTimer = useRef<ReturnType<typeof setTimeout>>()
@@ -181,6 +186,26 @@ export function useKeyboard(
           } else {
             return
           }
+        }
+      }
+
+      // Cmd/Ctrl+digit → mailbox switching: 0 = All Inboxes, 1..9 = Nth account.
+      // Kept as a fixed shortcut here instead of ten keymap entries. Skipped when
+      // focus is in a text field (digits aren't native edit keys, so Cmd+digit
+      // reaches here while typing — but switching mailbox mid-compose would yank
+      // focus away, so leave it to the field).
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        !isInput &&
+        /^[0-9]$/.test(e.key)
+      ) {
+        const onMailboxNumber = optionsRef.current.onMailboxNumber
+        if (onMailboxNumber) {
+          e.preventDefault()
+          onMailboxNumber(parseInt(e.key, 10))
+          return
         }
       }
 

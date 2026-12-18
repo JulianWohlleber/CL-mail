@@ -1,7 +1,7 @@
 import { ipcMain, shell, dialog } from 'electron'
 import Database from 'better-sqlite3'
 import { IPC } from '@shared/ipc-channels'
-import { SmtpClient, Outbox, type OutgoingMessage } from '../services/send/smtp-client'
+import { SmtpClient, Outbox, buildRawMessage, type OutgoingMessage } from '../services/send/smtp-client'
 import { VaultSync } from '../services/vault/vault-sync'
 import { KeychainService } from '../services/credentials/keychain'
 import { services } from '../services/registry'
@@ -32,10 +32,19 @@ export function registerMailHandlers(db: Database.Database): void {
   const vaultSync = new VaultSync(db)
   const keychain = new KeychainService(db)
 
-  // Re-export a single thread's markdown after a state change. Quiet-fails so
-  // a vault problem can never break a mail action.
+  // Re-export a single thread's markdown after a state change. DEFERRED via
+  // setImmediate so the action handler returns as soon as the DB writes (the
+  // source of truth) are committed — the markdown export is a synchronous
+  // writeFileSync to the account's vault_path, which may live on a cloud-synced
+  // folder (e.g. Nextcloud) where fsync/lock contention costs tens–hundreds of
+  // ms. Doing it inline blocked the single main-process event loop for the whole
+  // write, stalling the renderer's very next IPC (getThread / listMail) and
+  // making archive feel frozen. Quiet-fails so a vault problem never breaks an
+  // action; runs after the reply so the user never waits on disk.
   const refreshVault = (threadId: string): void => {
-    try { vaultSync.syncThread(threadId) } catch (e) { console.warn('[Vault] refresh failed:', (e as Error).message) }
+    setImmediate(() => {
+      try { vaultSync.syncThread(threadId) } catch (e) { console.warn('[Vault] refresh failed:', (e as Error).message) }
+    })
   }
 
   /**
@@ -65,14 +74,26 @@ export function registerMailHandlers(db: Database.Database): void {
       grouped.set(m.oldFolder, arr)
     }
     ;(async () => {
+      let anyFailed = false
       for (const [from, uids] of grouped) {
         for (const uid of uids) {
           try {
             await client.moveMessage(uid, from, toFolder)
           } catch (err) {
+            anyFailed = true
             console.warn(`[Mail] IMAP move failed (uid=${uid} ${from}→${toFolder}):`, (err as Error).message)
           }
         }
+      }
+      // Only resync on a HARD failure. On the happy path the dedicated write
+      // connection already landed the move server-side and the local DB is
+      // correct, so a full syncAllFolders here is pure main-process load that
+      // collides with the user's next navigation (brings back the spinner). The
+      // periodic 60s poll / IDLE still reconciles. (Rare stale-UID moves that
+      // return OK without moving are a pre-existing data issue handled separately,
+      // not worth a resync after every archive.)
+      if (anyFailed) {
+        try { sm.requestSync(accountId) } catch { /* best-effort */ }
       }
     })()
   }
@@ -412,8 +433,11 @@ export function registerMailHandlers(db: Database.Database): void {
   // Send
   ipcMain.handle(IPC.MAIL_SEND, async (_event, msg: any) => {
     const client = getSmtpClient(msg.accountId)
+    // A stable RFC822 Message-ID shared by the sent mail AND its Sent-folder copy.
+    const domain = (msg.from || '').split('@')[1] || 'localhost'
     const outgoing: OutgoingMessage = {
       id: randomUUID(),
+      messageId: `<${randomUUID()}@${domain}>`,
       accountId: msg.accountId,
       from: msg.from,
       to: msg.to,
@@ -430,7 +454,32 @@ export function registerMailHandlers(db: Database.Database): void {
       await client.send(m)
     })
 
-    return { success: sent, messageId: outgoing.id }
+    // Only on a CONFIRMED send: save a copy to the Sent folder. Previously nothing
+    // was ever written to Sent, so successfully-sent mail vanished from view.
+    // Best-effort — an APPEND failure must never turn a real send into a "failed".
+    if (sent) {
+      try {
+        const sentFolder = db
+          .prepare("SELECT imap_path FROM folders WHERE account_id = ? AND role = 'sent'")
+          .get(msg.accountId) as { imap_path: string } | undefined
+        const imapClient = services.getSyncManager()?.getClient(msg.accountId)
+        if (sentFolder?.imap_path && imapClient) {
+          const raw = await buildRawMessage(outgoing)
+          await imapClient.appendMessage(sentFolder.imap_path, raw, ['\\Seen'])
+          // Pull the appended copy into the local Sent folder so it shows here too
+          // (single server-authoritative copy — no local duplicate).
+          services.getSyncManager()?.requestSync(msg.accountId)
+        } else {
+          console.warn('[Mail] No Sent folder / IMAP client — sent mail not saved to Sent')
+        }
+      } catch (e) {
+        console.warn('[Mail] Append to Sent failed:', (e as Error).message)
+      }
+    }
+
+    // Report the ACTUAL outcome so the compose window keeps the draft on failure
+    // instead of falsely showing "Message sent" and discarding it.
+    return { success: sent, messageId: sent ? outgoing.id : null }
   })
 
   ipcMain.handle(IPC.MAIL_SEND_CANCEL, (_event, messageId: string) => {

@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer'
 import type { Transporter } from 'nodemailer'
+import MailComposer from 'nodemailer/lib/mail-composer'
 import Database from 'better-sqlite3'
 
 interface SmtpConfig {
@@ -21,11 +22,44 @@ export interface OutgoingMessage {
   text: string
   inReplyTo?: string
   references?: string[]
+  /** RFC822 Message-ID, shared between the sent mail and its Sent-folder copy. */
+  messageId?: string
   attachments?: Array<{
     filename: string
     content: Buffer
     contentType: string
   }>
+}
+
+/** nodemailer mail options built from an OutgoingMessage — used for both the
+ *  actual send and the raw MIME we APPEND to the Sent folder, so they match. */
+function toMailOptions(message: OutgoingMessage) {
+  return {
+    from: message.from,
+    to: message.to.join(', '),
+    cc: message.cc?.join(', '),
+    bcc: message.bcc?.join(', '),
+    subject: message.subject,
+    html: message.html,
+    text: message.text,
+    inReplyTo: message.inReplyTo,
+    references: message.references?.join(' '),
+    messageId: message.messageId,
+    attachments: message.attachments?.map((a) => ({
+      filename: a.filename,
+      content: a.content,
+      contentType: a.contentType
+    }))
+  }
+}
+
+/** Build the raw RFC822 bytes of a message (for an IMAP APPEND to Sent). */
+export function buildRawMessage(message: OutgoingMessage): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    new MailComposer(toMailOptions(message)).compile().build((err, msg) =>
+      err ? reject(err) : resolve(msg)
+    )
+  })
 }
 
 export class SmtpClient {
@@ -41,23 +75,7 @@ export class SmtpClient {
   }
 
   async send(message: OutgoingMessage): Promise<{ messageId: string }> {
-    const result = await this.transporter.sendMail({
-      from: message.from,
-      to: message.to.join(', '),
-      cc: message.cc?.join(', '),
-      bcc: message.bcc?.join(', '),
-      subject: message.subject,
-      html: message.html,
-      text: message.text,
-      inReplyTo: message.inReplyTo,
-      references: message.references?.join(' '),
-      attachments: message.attachments?.map((a) => ({
-        filename: a.filename,
-        content: a.content,
-        contentType: a.contentType
-      }))
-    })
-
+    const result = await this.transporter.sendMail(toMailOptions(message))
     return { messageId: result.messageId }
   }
 
