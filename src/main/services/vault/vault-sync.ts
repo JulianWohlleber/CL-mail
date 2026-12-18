@@ -2,6 +2,7 @@ import Database from 'better-sqlite3'
 import { mkdirSync, writeFileSync, existsSync } from 'fs'
 import { join } from 'path'
 import { withVaultAccess } from './vault-access'
+import { perf } from '../perf/perf-log'
 
 interface MessageRow {
   id: string
@@ -124,11 +125,15 @@ export class VaultSync {
 
     // In the MAS build, wrap the write in security-scoped access to the
     // user-picked vault folder; in the Developer-ID build this runs directly.
-    withVaultAccess(this.db, vaultPath, () => {
-      const mailDir = join(vaultPath, 'Mail')
-      mkdirSync(mailDir, { recursive: true })
-      const filepath = join(mailDir, `${datePrefix} ${safeSubject}.md`)
-      writeFileSync(filepath, md, 'utf-8')
+    // Timed: this synchronous writeFileSync can hit a cloud-synced path
+    // (Nextcloud) where it stalls the main process.
+    perf.time('vault:write', () => {
+      withVaultAccess(this.db, vaultPath, () => {
+        const mailDir = join(vaultPath, 'Mail')
+        mkdirSync(mailDir, { recursive: true })
+        const filepath = join(mailDir, `${datePrefix} ${safeSubject}.md`)
+        writeFileSync(filepath, md, 'utf-8')
+      })
     })
   }
 

@@ -1,5 +1,6 @@
 import { ImapFlow } from 'imapflow'
 import { simpleParser } from 'mailparser'
+import { perf } from '../perf/perf-log'
 import Database from 'better-sqlite3'
 import { randomUUID } from 'crypto'
 import { writeFileSync, mkdirSync } from 'fs'
@@ -25,6 +26,18 @@ export class ImapClient {
   // the scan is what periodically stalled the (synchronous) main process and
   // made keyboard navigation hang.
   private lastReconcile = new Map<string, number>()
+  // A SECOND connection dedicated to user-initiated writes (moves, flag changes).
+  // Keeping writes off the sync/idle connection means an archive never waits for
+  // a long fetch's mailbox lock, and never breaks the INBOX IDLE that powers
+  // near-live delivery.
+  private writeClient: ImapFlow | null = null
+  private writeConnected = false
+  // In-flight write connect, so concurrent first-writes share ONE connection
+  // instead of each opening (and leaking all-but-one) a socket.
+  private writeConnecting: Promise<ImapFlow> | null = null
+  // Set by the SyncManager: invoked when the server pushes new mail during IDLE,
+  // so we can sync immediately instead of waiting for the next poll.
+  onNewMail: (() => void) | null = null
 
   constructor(db: Database.Database, accountId: string, config: ImapConfig) {
     this.db = db
@@ -32,13 +45,12 @@ export class ImapClient {
     this.config = config
   }
 
-  async connect(): Promise<void> {
-    if (this.connected && this.client) return
-
-    // Clean up any stale client
-    this.forceDisconnect()
-
-    this.client = new ImapFlow({
+  /**
+   * Build a fresh ImapFlow with this account's config. Shared by the sync/idle
+   * connection and the dedicated write connection so their settings never drift.
+   */
+  private buildImapFlow(label: string): ImapFlow {
+    return new ImapFlow({
       host: this.config.host,
       port: this.config.port,
       secure: this.config.port === 993,
@@ -46,8 +58,8 @@ export class ImapClient {
       logger: {
         debug: () => {},
         info: () => {},
-        warn: (msg: any) => console.warn('[IMAP]', msg?.msg || msg),
-        error: (msg: any) => console.error('[IMAP]', msg?.msg || msg)
+        warn: (msg: any) => console.warn(`[IMAP${label}]`, msg?.msg || msg),
+        error: (msg: any) => console.error(`[IMAP${label}]`, msg?.msg || msg)
       },
       tls: {
         rejectUnauthorized: true,
@@ -56,6 +68,15 @@ export class ImapClient {
       connectionTimeout: 15000,
       greetingTimeout: 15000
     } as any)
+  }
+
+  async connect(): Promise<void> {
+    if (this.connected && this.client) return
+
+    // Clean up any stale READ client (leave the write connection alone).
+    this.teardownRead()
+
+    this.client = this.buildImapFlow('')
 
     // Listen for connection close to update state
     this.client.on('close', () => {
@@ -65,12 +86,82 @@ export class ImapClient {
       console.warn('[IMAP] Connection error:', err.message)
       this.connected = false
     })
+    // Near-live delivery: while we idle on INBOX between syncs, the server sends
+    // an untagged EXISTS when new mail arrives and ImapFlow emits 'exists'. Nudge
+    // the SyncManager to sync NOW instead of waiting up to a full poll interval.
+    this.client.on('exists', () => {
+      try { this.onNewMail?.() } catch { /* ignore */ }
+    })
 
     await this.client.connect()
     this.connected = true
   }
 
-  forceDisconnect(): void {
+  /**
+   * Lazily connect the dedicated write connection (moves / flag changes). Kept
+   * separate from the sync/idle connection so a user action never queues behind
+   * a long sync fetch and never interrupts INBOX IDLE.
+   */
+  private async ensureWriteClient(): Promise<ImapFlow> {
+    if (this.writeClient && this.writeConnected) return this.writeClient
+    // Share a single in-flight connect between concurrent callers.
+    if (this.writeConnecting) return this.writeConnecting
+    this.writeConnecting = (async () => {
+      this.teardownWrite()
+      const wc = this.buildImapFlow(' write')
+      // Identity-scoped handlers: an orphaned/older client's 'close' must NOT
+      // flip the live connection's flag.
+      wc.on('close', () => { if (this.writeClient === wc) this.writeConnected = false })
+      wc.on('error', (err: Error) => {
+        console.warn('[IMAP write] Connection error:', err.message)
+        if (this.writeClient === wc) this.writeConnected = false
+      })
+      await wc.connect()
+      this.writeClient = wc
+      this.writeConnected = true
+      return wc
+    })().finally(() => { this.writeConnecting = null })
+    return this.writeConnecting
+  }
+
+  /**
+   * The connection to use for a write (move/flags): the dedicated write client,
+   * or — if a 2nd connection can't be opened (server connection cap) — the
+   * sync/idle connection as a fallback, so writes never fail on capped servers.
+   */
+  private async writeOrSyncClient(): Promise<ImapFlow> {
+    try {
+      return await this.ensureWriteClient()
+    } catch (e) {
+      if (!this.client || !this.connected) await this.connect()
+      if (!this.client) throw e
+      return this.client
+    }
+  }
+
+  /**
+   * Re-select INBOX so ImapFlow enters IDLE on it and emits 'exists' when new
+   * mail lands. Called after each sync (which selects other folders and thereby
+   * ends the idle). Best-effort — never throws into the sync loop.
+   */
+  async startIdle(): Promise<void> {
+    if (!this.client || !this.connected) return
+    try {
+      const lock = await this.client.getMailboxLock('INBOX')
+      lock.release()
+      // Fire IDLE now rather than waiting out ImapFlow's ~15s auto-idle timer.
+      // idle() resolves only when IDLE *ends*, so never await it inline; if we're
+      // already idling it's a no-op, and the next sync command breaks it.
+      void this.client.idle().catch(() => {})
+    } catch (err) {
+      console.warn('[IMAP] startIdle failed:', (err as Error).message)
+    }
+  }
+
+  /** Tear down ONLY the read/idle connection (leaves the write connection up).
+   *  Used for read-path error/timeout recovery — a sync blip must not kill an
+   *  independent, healthy write connection mid-write. */
+  teardownRead(): void {
     if (this.client) {
       try {
         this.client.close()
@@ -82,6 +173,23 @@ export class ImapClient {
     this.connected = false
   }
 
+  private teardownWrite(): void {
+    if (this.writeClient) {
+      try {
+        this.writeClient.close()
+      } catch {
+        // ignore
+      }
+      this.writeClient = null
+    }
+    this.writeConnected = false
+  }
+
+  forceDisconnect(): void {
+    this.teardownRead()
+    this.teardownWrite()
+  }
+
   async disconnect(): Promise<void> {
     if (this.client && this.connected) {
       try {
@@ -90,8 +198,17 @@ export class ImapClient {
         // ignore
       }
     }
+    if (this.writeClient && this.writeConnected) {
+      try {
+        await this.writeClient.logout()
+      } catch {
+        // ignore
+      }
+    }
     this.client = null
     this.connected = false
+    this.writeClient = null
+    this.writeConnected = false
   }
 
   /**
@@ -133,23 +250,31 @@ export class ImapClient {
    * The server is the source of truth — once this succeeds we don't need to
    * worry about the next sync re-pulling the message into the old folder.
    */
+  /** APPEND a raw RFC822 message to a folder (e.g. save a sent mail to Sent).
+   *  Uses the write connection so it never contends with the sync/idle one. */
+  async appendMessage(folderPath: string, raw: Buffer, flags: string[] = ['\\Seen']): Promise<void> {
+    const wc = await this.writeOrSyncClient()
+    await wc.append(folderPath, raw, flags)
+  }
+
   async moveMessage(uid: number, fromPath: string, toPath: string): Promise<void> {
-    if (!this.client || !this.connected) {
-      await this.connect()
-    }
-    if (!this.client) throw new Error('IMAP not connected')
     if (fromPath === toPath) return
+    // Prefer the dedicated write connection so this never waits on a sync's lock.
+    // Fall back to the sync connection if a 2nd connection is refused (some
+    // servers cap concurrent connections) — restoring the pre-change behavior
+    // rather than failing the move (which would lose the row on the next reconcile).
+    const wc = await this.writeOrSyncClient()
 
     let lock
     try {
-      lock = await this.client.getMailboxLock(fromPath)
+      lock = await wc.getMailboxLock(fromPath)
     } catch (err) {
       throw new Error(`Could not lock source mailbox "${fromPath}": ${(err as Error).message}`)
     }
 
     try {
       // imapflow accepts a UID range string or sequence; we use UID mode.
-      await this.client.messageMove(String(uid), toPath, { uid: true })
+      await wc.messageMove(String(uid), toPath, { uid: true })
     } finally {
       lock.release()
     }
@@ -162,18 +287,17 @@ export class ImapClient {
    */
   async setFlags(uids: number[], folderPath: string, flags: string[], action: 'add' | 'remove'): Promise<void> {
     if (!uids.length) return
-    if (!this.client || !this.connected) {
-      await this.connect()
-    }
-    if (!this.client) throw new Error('IMAP not connected')
+    // Prefer the dedicated write connection (never waits on a sync's lock / IDLE);
+    // fall back to the sync connection on connection-capped servers.
+    const wc = await this.writeOrSyncClient()
 
-    const lock = await this.client.getMailboxLock(folderPath)
+    const lock = await wc.getMailboxLock(folderPath)
     try {
       const range = uids.join(',')
       if (action === 'add') {
-        await this.client.messageFlagsAdd(range, flags, { uid: true })
+        await wc.messageFlagsAdd(range, flags, { uid: true })
       } else {
-        await this.client.messageFlagsRemove(range, flags, { uid: true })
+        await wc.messageFlagsRemove(range, flags, { uid: true })
       }
     } finally {
       lock.release()
@@ -233,9 +357,13 @@ export class ImapClient {
 
     // Only rebuild the denormalized thread aggregates when something actually
     // changed — skips the correlated-subquery sweep on the common quiet cycle.
-    if (anyDirty) {
+    if (anyDirty && touchedThreads.size > 0) {
       try {
-        this.recomputeThreads()
+        // Synchronous aggregate rebuild — the prime event-loop staller; time it.
+        // Scoped to ONLY the threads that changed this cycle (see recomputeThreads).
+        perf.time(`recomputeThreads:${this.accountId}`, () =>
+          this.recomputeThreads([...touchedThreads])
+        )
       } catch (err) {
         console.warn('[Sync] recomputeThreads failed:', (err as Error).message)
       }
@@ -251,13 +379,23 @@ export class ImapClient {
    * so a thread stays in the inbox while any of its messages is in the inbox and
    * leaves once they're all archived/moved.
    */
-  private recomputeThreads(): void {
+  private recomputeThreads(threadIds: string[]): void {
+    if (threadIds.length === 0) return
+    // Scope to ONLY the changed threads. The previous version rebuilt EVERY thread
+    // in the account (`WHERE account_id = ?`), each with 6 correlated subqueries —
+    // on a 10k-message account with a cold 968MB DB that froze the synchronous
+    // main process for 30–40s. A cycle typically touches a handful of threads.
+    // We pass the ids as a JSON array (json_each) so there's no SQL param limit.
+    const idsJson = JSON.stringify(threadIds)
+
     this.db
       .prepare(
-        `DELETE FROM threads WHERE account_id = ?
-           AND id NOT IN (SELECT DISTINCT thread_id FROM messages WHERE account_id = ?)`
+        `DELETE FROM threads
+           WHERE account_id = ?
+             AND id IN (SELECT value FROM json_each(?))
+             AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = threads.id)`
       )
-      .run(this.accountId, this.accountId)
+      .run(this.accountId, idsJson)
 
     this.db
       .prepare(
@@ -275,9 +413,9 @@ export class ImapClient {
                       m.date DESC
              LIMIT 1
            )
-         WHERE account_id = ?`
+         WHERE account_id = ? AND id IN (SELECT value FROM json_each(?))`
       )
-      .run(this.accountId)
+      .run(this.accountId, idsJson)
   }
 
   private async syncFolder(folderId: string, imapPath: string): Promise<{ dirty: boolean; touched: string[] }> {

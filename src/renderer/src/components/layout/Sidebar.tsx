@@ -48,12 +48,12 @@ export function Sidebar() {
             }`}
           >
             <span
-              className="w-[16px] text-center flex-shrink-0 text-xs"
-              style={{ opacity: 0.6 }}
+              className="w-[16px] text-center flex-shrink-0 text-xs font-mono"
+              style={{ color: 'var(--ink-faint)' }}
             >
-              ∀
+              0
             </span>
-            <span className="flex-1 truncate font-bold">All Inboxes</span>
+            <span className="flex-1 truncate">All Inboxes</span>
             {totalInboxUnread > 0 && (
               <span
                 className="text-2xs font-mono"
@@ -68,8 +68,8 @@ export function Sidebar() {
 
       {/* Account switcher */}
       {accounts.length > 1 && (
-        <div className="px-2 pb-2 mb-1" style={{ borderBottom: '1px solid var(--border)' }}>
-          {accounts.map((account) => (
+        <div className="px-1 pb-2 mb-1" style={{ borderBottom: '1px solid var(--border)' }}>
+          {accounts.map((account, i) => (
             <button
               key={account.id}
               onClick={() => setActiveAccount(account.id)}
@@ -77,10 +77,11 @@ export function Sidebar() {
                 activeAccountId === account.id && currentFolderId !== ALL_INBOXES_ID ? 'active' : ''
               }`}
             >
+              {/* Number matches the Cmd+N shortcut, in a light tone for scanability */}
               <span
-                className="w-[16px] text-center flex-shrink-0 text-xs"
-                style={{ opacity: 0.4 }}
-              >✉</span>
+                className="w-[16px] text-center flex-shrink-0 text-xs font-mono"
+                style={{ color: 'var(--ink-faint)' }}
+              >{i + 1}</span>
               <span className="truncate text-sm">{account.email}</span>
             </button>
           ))}

@@ -5,6 +5,8 @@ import { KeychainService } from '../credentials/keychain'
 import { VaultSync } from '../vault/vault-sync'
 import { IPC } from '@shared/ipc-channels'
 import { SYNC_INTERVAL } from '@shared/constants'
+import { perf } from '../perf/perf-log'
+import { performance } from 'perf_hooks'
 
 interface AccountRow {
   id: string
@@ -23,6 +25,9 @@ export class SyncManager {
   private clients: Map<string, ImapClient> = new Map()
   private intervals: Map<string, ReturnType<typeof setInterval>> = new Map()
   private syncing: Set<string> = new Set() // prevent overlapping syncs
+  // Debounce IDLE 'exists' pushes so a burst of new-mail notifications triggers
+  // one sync, not one per message.
+  private newMailDebounce: Map<string, ReturnType<typeof setTimeout>> = new Map()
 
   constructor(db: Database.Database) {
     this.db = db
@@ -64,6 +69,10 @@ export class SyncManager {
 
       this.clients.set(accountId, client)
 
+      // Near-live delivery: when the server pushes new mail during INBOX IDLE,
+      // sync immediately (debounced) instead of waiting for the next poll.
+      client.onNewMail = () => this.onNewMailForAccount(accountId, client)
+
       // Initial sync
       await this.runSync(accountId, client)
 
@@ -93,17 +102,28 @@ export class SyncManager {
 
     this.syncing.add(accountId)
 
-    // Timeout: abort sync if it takes longer than 2 minutes
+    // Timeout: abort sync if it takes longer than 2 minutes. Tear down only the
+    // READ connection (not the healthy write connection), and do NOT release the
+    // `syncing` guard here — destroying the read socket rejects the in-flight
+    // awaits, so this run's own `finally` releases the guard. Releasing it here
+    // would admit a second run that this same timeout would then tear down.
     const timeout = setTimeout(() => {
       console.warn(`[SyncManager] Sync timeout for ${accountId}, forcing disconnect`)
-      client.forceDisconnect()
-      this.syncing.delete(accountId)
+      client.teardownRead()
     }, 120_000)
 
+    const cycleStart = performance.now()
     try {
       await client.connect()
       const touched = await client.syncAllFolders()
       this.emitSyncStatus(accountId, 'synced')
+      // Cycle timing lets us correlate a stall's timestamp with an in-flight sync
+      // even when the stall lands in an un-instrumented slice.
+      perf.event('sync-cycle', {
+        accountId,
+        touched: touched.size,
+        ms: Math.round(performance.now() - cycleStart)
+      })
       // Export only the threads that CHANGED this cycle to the vault — not a full
       // re-export of every thread (which rewrote thousands of files to disk each
       // 60s cycle per account and was the biggest main-process staller). State-
@@ -112,16 +132,49 @@ export class SyncManager {
       for (const threadId of touched) {
         try { this.vaultSync.syncThread(threadId) } catch (e) { console.warn('[Vault] Sync error:', (e as Error).message) }
       }
+      // Resume IDLE on INBOX so the next new mail is pushed to us within seconds
+      // (the sync above selected other folders, ending the previous idle).
+      await client.startIdle()
     } catch (err) {
       const msg = (err as Error).message || ''
       console.warn(`[SyncManager] Sync error for ${accountId}: ${msg}`)
-      // Force disconnect on connection errors so next cycle reconnects fresh
-      client.forceDisconnect()
+      // Tear down ONLY the read/idle connection so the next cycle reconnects
+      // fresh — must NOT kill the independent write connection (a transient
+      // read-side blip would otherwise abort an in-flight archive mid-command
+      // and, with the DB already updated, silently lose the row on reconcile).
+      client.teardownRead()
       this.emitSyncError(accountId, msg)
     } finally {
       clearTimeout(timeout)
       this.syncing.delete(accountId)
     }
+  }
+
+  /**
+   * Handle an IMAP IDLE new-mail push. Debounced so a burst of 'exists' events
+   * collapses to a single sync, and a no-op while a sync is already running
+   * (runSync self-guards too).
+   */
+  private onNewMailForAccount(accountId: string, client: ImapClient): void {
+    const existing = this.newMailDebounce.get(accountId)
+    if (existing) clearTimeout(existing)
+    const t = setTimeout(() => {
+      this.newMailDebounce.delete(accountId)
+      void this.runSync(accountId, client)
+    }, 1500)
+    this.newMailDebounce.set(accountId, t)
+  }
+
+  /**
+   * Request an immediate, debounced sync — e.g. right after a move/flag write so
+   * local state reconciles with the server (confirming the change, and letting a
+   * stuck thread whose stale UID made the move fail self-heal on the re-fetch).
+   * Safe no-op if the account isn't running; reuses the 'exists' debounce+guard.
+   */
+  requestSync(accountId: string): void {
+    const client = this.clients.get(accountId)
+    if (!client) return
+    this.onNewMailForAccount(accountId, client)
   }
 
   /** Get the IMAP client for an account (or null if it isn't running). */
@@ -140,6 +193,12 @@ export class SyncManager {
     if (interval) {
       clearInterval(interval)
       this.intervals.delete(accountId)
+    }
+
+    const pending = this.newMailDebounce.get(accountId)
+    if (pending) {
+      clearTimeout(pending)
+      this.newMailDebounce.delete(accountId)
     }
 
     this.syncing.delete(accountId)

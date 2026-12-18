@@ -151,7 +151,15 @@ const api = {
     const handler = (_: any, role: string) => cb(role)
     ipcRenderer.on('navigate:folder', handler)
     return () => ipcRenderer.removeListener('navigate:folder', handler)
-  }
+  },
+  onNavigateMailbox: (cb: (n: number) => void) => {
+    const handler = (_: any, n: number) => cb(n)
+    ipcRenderer.on('navigate:mailbox', handler)
+    return () => ipcRenderer.removeListener('navigate:mailbox', handler)
+  },
+  // Report a renderer UI-thread long task (jank) into the main-process perf log.
+  perfLongTask: (data: { ms: number; startedAgoMs?: number; context?: string }) =>
+    ipcRenderer.send('perf:longtask', data)
 }
 
 export type DeskMailAPI = typeof api

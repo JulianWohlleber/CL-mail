@@ -30,7 +30,7 @@ assert(/await client\.syncAllFolders\(\)/.test(syncMgr))
 const imap = read('src/main/services/sync/imap-client.ts')
 assert(/syncAllFolders\(\):\s*Promise<Set<string>>/.test(imap),
   'syncAllFolders must return the touched-thread set')
-assert(/if \(anyDirty\)/.test(imap),
+assert(/if \(anyDirty && touchedThreads\.size > 0\)/.test(imap),
   'recomputeThreads must be gated on something having changed this cycle')
 
 const conn = read('src/main/services/database/connection.ts')

@@ -83,32 +83,40 @@ export function setupMenu(): void {
     {
       label: 'Go',
       submenu: [
+        // Mailbox switching. `registerAccelerator: false` means the menu SHOWS
+        // the shortcut but does NOT swallow the keystroke — the renderer's
+        // keyboard layer owns Cmd+digit (see useKeyboard.ts) so it works from
+        // anywhere and stays in one place. Clicking still navigates via IPC.
         {
-          label: 'Inbox',
+          label: 'All Inboxes',
+          accelerator: 'Cmd+0',
+          registerAccelerator: false,
+          click: (_item, window) => {
+            window?.webContents.send('navigate:mailbox', 0)
+          }
+        },
+        {
+          label: 'First Mailbox',
           accelerator: 'Cmd+1',
+          registerAccelerator: false,
           click: (_item, window) => {
-            window?.webContents.send('navigate:folder', 'inbox')
+            window?.webContents.send('navigate:mailbox', 1)
           }
         },
         {
-          label: 'Sent',
+          label: 'Second Mailbox',
           accelerator: 'Cmd+2',
+          registerAccelerator: false,
           click: (_item, window) => {
-            window?.webContents.send('navigate:folder', 'sent')
+            window?.webContents.send('navigate:mailbox', 2)
           }
         },
         {
-          label: 'Drafts',
+          label: 'Third Mailbox',
           accelerator: 'Cmd+3',
+          registerAccelerator: false,
           click: (_item, window) => {
-            window?.webContents.send('navigate:folder', 'drafts')
-          }
-        },
-        {
-          label: 'Archive',
-          accelerator: 'Cmd+4',
-          click: (_item, window) => {
-            window?.webContents.send('navigate:folder', 'archive')
+            window?.webContents.send('navigate:mailbox', 3)
           }
         }
       ]

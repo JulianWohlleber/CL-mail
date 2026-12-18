@@ -38,6 +38,7 @@ export default function App() {
   const trash = useMailStore((s) => s.trash)
   const toggleStar = useMailStore((s) => s.toggleStar)
   const toggleRead = useMailStore((s) => s.toggleRead)
+  const undo = useMailStore((s) => s.undo)
   const folders = useMailStore((s) => s.folders)
   const setCurrentFolder = useMailStore((s) => s.setCurrentFolder)
   const toggleSelect = useMailStore((s) => s.toggleSelect)
@@ -148,7 +149,8 @@ export default function App() {
       }),
       window.api.onNavigate((route: string) => {
         if (route === '/settings') openSettings()
-      })
+      }),
+      window.api.onNavigateMailbox((n: number) => goToMailboxNumber(n))
     ]
     return () => unsubs.forEach((fn) => fn())
   }, [folders])
@@ -177,6 +179,18 @@ export default function App() {
         : (currentIdx + delta + accs.length) % accs.length
     setActiveAccount(accs[idx].id)
   }, [])
+
+  // Cmd+digit mailbox jump: 0 → unified All Inboxes; 1..9 → that account's inbox
+  // (by sidebar order). No-op if there's no Nth account. Reads live state.
+  const goToMailboxNumber = useCallback((n: number) => {
+    if (n === 0) {
+      setCurrentFolder(ALL_INBOXES_ID, 'inbox')
+      return
+    }
+    const { accounts: accs, setActiveAccount } = useAccountsStore.getState()
+    const account = accs[n - 1]
+    if (account) setActiveAccount(account.id)
+  }, [setCurrentFolder])
 
   // Keyboard shortcut handlers
   const keyHandlers: Partial<Record<ActionName, () => void>> = {
@@ -227,6 +241,7 @@ export default function App() {
     'ui.settings': () => openSettings(),
     'ui.shortcuts-help': () => toggleShortcutsHelp(),
     'ui.theme-toggle': () => toggleTheme(),
+    'ui.undo': () => undo(),
     'ui.escape': () => {
       if (moveToFolderOpen) closeMoveToFolder()
       else if (commandPaletteOpen) closeCommandPalette()
@@ -239,7 +254,7 @@ export default function App() {
     }
   }
 
-  useKeyboard(keyHandlers, 'superhuman')
+  useKeyboard(keyHandlers, 'superhuman', { onMailboxNumber: goToMailboxNumber })
 
   const hasAccounts = accounts.length > 0
 

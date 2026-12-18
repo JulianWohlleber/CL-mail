@@ -229,12 +229,17 @@ export function ComposeWindow() {
     // this component, so it survives the unmount).
     sendPromise
       .then((result: any) => {
-        if (result?.messageId) showUndoToast('Message sent', result.messageId)
-        // Successful send → discard the autosaved draft.
-        ;(window.api as any).deleteDraft(draftIdRef.current).catch(() => {})
+        if (result?.success) {
+          showUndoToast('Message sent', result.messageId)
+          // Confirmed send → discard the autosaved draft.
+          ;(window.api as any).deleteDraft(draftIdRef.current).catch(() => {})
+        } else {
+          // Send did NOT go through — KEEP the draft so nothing is lost, and say so.
+          showUndoToast('Couldn’t send — saved to drafts', '')
+        }
       })
       .catch(() => {
-        showUndoToast('Failed to send message', '')
+        showUndoToast('Couldn’t send — saved to drafts', '')
       })
   }
 
